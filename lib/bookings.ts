@@ -188,6 +188,7 @@ export async function updateVenueOperations(opensAt:string,closesAt:string) {
   await env.DB.prepare('UPDATE venues SET opens_at=?,closes_at=? WHERE id=?').bind(opensAt,closesAt,venueId).run();
   return getVenueSettings();
 }
+export async function updateVenuePrice(priceCentavos:number){await ensureDatabase();if(!Number.isInteger(priceCentavos)||priceCentavos<1000||priceCentavos>1000000)throw new Error('Enter an hourly price from ₱10 to ₱10,000.');await env.DB.prepare('UPDATE venues SET price_centavos=? WHERE id=?').bind(priceCentavos,venueId).run();return getVenueSettings();}
 
 export async function updatePaymentStatus(id:string,paymentStatus:'paid'|'unpaid') {
   await ensureDatabase();
