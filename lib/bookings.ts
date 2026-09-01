@@ -8,6 +8,7 @@ export async function ensureDatabase() {
     db.prepare('CREATE TABLE IF NOT EXISTS venues (id TEXT PRIMARY KEY, name TEXT NOT NULL, area TEXT NOT NULL, price_centavos INTEGER NOT NULL, opens_at TEXT NOT NULL, closes_at TEXT NOT NULL, court_count INTEGER NOT NULL DEFAULT 1)'),
     db.prepare("CREATE TABLE IF NOT EXISTS bookings (id TEXT PRIMARY KEY, venue_id TEXT NOT NULL, player_id TEXT NOT NULL, player_email TEXT NOT NULL, booking_date TEXT NOT NULL, start_time TEXT NOT NULL, duration_hours INTEGER NOT NULL DEFAULT 1, total_centavos INTEGER NOT NULL DEFAULT 25000, court_number INTEGER, status TEXT NOT NULL DEFAULT 'pending', payment_method TEXT NOT NULL DEFAULT 'pay_at_court', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"),
     db.prepare('CREATE TABLE IF NOT EXISTS customers (user_id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, full_name TEXT NOT NULL, mobile TEXT NOT NULL, area TEXT NOT NULL, terms_accepted_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)'),
+    db.prepare("CREATE TABLE IF NOT EXISTS booking_messages (id TEXT PRIMARY KEY, booking_id TEXT NOT NULL, sender TEXT NOT NULL CHECK(sender IN ('owner','customer')), body TEXT NOT NULL, created_at TEXT NOT NULL)"),
   ]);
   const venueColumns = await db.prepare("PRAGMA table_info('venues')").all<{name:string}>();
   if (!venueColumns.results.some(c => c.name === 'court_count')) await db.prepare('ALTER TABLE venues ADD COLUMN court_count INTEGER NOT NULL DEFAULT 1').run();
@@ -56,7 +57,7 @@ export async function createBooking(input:{playerId:string;playerEmail:string;bo
 
 export async function listBookings() {
   await ensureDatabase();
-  return (await env.DB.prepare('SELECT b.id,COALESCE(b.player_name,c.full_name) AS playerName,b.player_email AS playerEmail,b.booking_date AS bookingDate,b.start_time AS startTime,b.duration_hours AS durationHours,b.total_centavos AS totalCentavos,b.court_number AS courtNumber,b.preferred_court_number AS preferredCourtNumber,b.status,b.payment_status AS paymentStatus,b.created_at AS createdAt FROM bookings b LEFT JOIN customers c ON c.user_id=b.player_id WHERE b.venue_id=? ORDER BY b.booking_date,b.start_time,b.court_number').bind(venueId).all()).results;
+  return (await env.DB.prepare('SELECT b.id,COALESCE(b.player_name,c.full_name) AS playerName,b.player_email AS playerEmail,c.mobile AS playerMobile,b.booking_date AS bookingDate,b.start_time AS startTime,b.duration_hours AS durationHours,b.total_centavos AS totalCentavos,b.court_number AS courtNumber,b.preferred_court_number AS preferredCourtNumber,b.status,b.payment_status AS paymentStatus,b.created_at AS createdAt FROM bookings b LEFT JOIN customers c ON c.user_id=b.player_id WHERE b.venue_id=? ORDER BY b.booking_date,b.start_time,b.court_number').bind(venueId).all()).results;
 }
 
 export async function listPlayerBookings(playerId:string) {
@@ -264,3 +265,7 @@ export async function getScheduleAvailability(bookingDate:string,durationHours:n
 }
 
 function minutes(time:string) { const [hour,minute] = time.split(':').map(Number); return hour*60+minute; }
+
+export async function listOwnerMessages(){await ensureDatabase();return (await env.DB.prepare("SELECT m.id,m.booking_id AS bookingId,m.sender,m.body,m.created_at AS createdAt,COALESCE(b.player_name,c.full_name,b.player_email) AS playerName FROM booking_messages m JOIN bookings b ON b.id=m.booking_id LEFT JOIN customers c ON c.user_id=b.player_id WHERE b.venue_id=? ORDER BY m.created_at DESC LIMIT 100").bind(venueId).all()).results;}
+export async function listPlayerMessages(playerId:string){await ensureDatabase();return (await env.DB.prepare("SELECT m.id,m.booking_id AS bookingId,m.sender,m.body,m.created_at AS createdAt FROM booking_messages m JOIN bookings b ON b.id=m.booking_id WHERE b.venue_id=? AND b.player_id=? ORDER BY m.created_at DESC LIMIT 100").bind(venueId,playerId).all()).results;}
+export async function sendBookingMessage(input:{bookingId:string;sender:'owner'|'customer';body:string;playerId?:string}){await ensureDatabase();const booking=input.sender==='owner'?await env.DB.prepare('SELECT id FROM bookings WHERE id=? AND venue_id=?').bind(input.bookingId,venueId).first():await env.DB.prepare('SELECT id FROM bookings WHERE id=? AND venue_id=? AND player_id=?').bind(input.bookingId,venueId,input.playerId).first();if(!booking)throw new Error('Booking was not found.');const id=`MSG-${crypto.randomUUID()}`,createdAt=new Date().toISOString();await env.DB.prepare('INSERT INTO booking_messages (id,booking_id,sender,body,created_at) VALUES (?,?,?,?,?)').bind(id,input.bookingId,input.sender,input.body.slice(0,500),createdAt).run();return {id,bookingId:input.bookingId,sender:input.sender,body:input.body.slice(0,500),createdAt};}
