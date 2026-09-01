@@ -33,13 +33,23 @@ export async function saveCustomerProfile(input:{userId:string;email:string;full
 
 export async function createBooking(input:{playerId:string;playerEmail:string;bookingDate:string;startTime:string;durationHours:number;preferredCourtNumber?:number}) {
   await ensureDatabase();
-  const venue = await getVenueSettings() as {priceCentavos:number}|null;
+  const venue = await getVenueSettings() as {priceCentavos:number;courtCount:number}|null;
   const totalCentavos = (venue?.priceCentavos ?? 25000) * input.durationHours;
   const now = new Date().toISOString();
   const id = `BP-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
-  await env.DB.prepare("INSERT INTO bookings (id,venue_id,player_id,player_email,booking_date,start_time,duration_hours,total_centavos,preferred_court_number,status,payment_method,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'pending','pay_at_court',?,?)")
-    .bind(id,venueId,input.playerId,input.playerEmail,input.bookingDate,input.startTime,input.durationHours,totalCentavos,input.preferredCourtNumber??null,now,now).run();
-  return {id,status:'pending',totalCentavos};
+  const start=minutes(input.startTime),end=start+input.durationHours*60;
+  const courtCount=venue?.courtCount??1;
+  const courtOrder=input.preferredCourtNumber&&input.preferredCourtNumber<=courtCount
+    ?[input.preferredCourtNumber,...Array.from({length:courtCount},(_,index)=>index+1).filter(court=>court!==input.preferredCourtNumber)]
+    :Array.from({length:courtCount},(_,index)=>index+1);
+  for(const courtNumber of courtOrder){
+    const result=await env.DB.prepare(`INSERT INTO bookings (id,venue_id,player_id,player_email,booking_date,start_time,duration_hours,total_centavos,court_number,preferred_court_number,status,payment_method,payment_status,created_at,updated_at)
+      SELECT ?,?,?,?,?,?,?,?,?,?,'confirmed','pay_at_court','unpaid',?,?
+      WHERE NOT EXISTS (SELECT 1 FROM bookings occupied WHERE occupied.venue_id=? AND occupied.booking_date=? AND occupied.court_number=? AND occupied.status IN ('confirmed','checked_in') AND (CAST(substr(occupied.start_time,1,2) AS INTEGER)*60 + CAST(substr(occupied.start_time,4,2) AS INTEGER)) < ? AND (CAST(substr(occupied.start_time,1,2) AS INTEGER)*60 + CAST(substr(occupied.start_time,4,2) AS INTEGER) + occupied.duration_hours*60) > ?)`)
+      .bind(id,venueId,input.playerId,input.playerEmail,input.bookingDate,input.startTime,input.durationHours,totalCentavos,courtNumber,input.preferredCourtNumber??null,now,now,venueId,input.bookingDate,courtNumber,end,start).run();
+    if(result.meta.changes===1)return {id,status:'confirmed',courtNumber,totalCentavos};
+  }
+  throw new Error('All courts are already booked during part of this time range.');
 }
 
 export async function listBookings() {
