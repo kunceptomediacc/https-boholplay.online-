@@ -17,6 +17,7 @@ export async function ensureDatabase() {
   if (!columns.results.some(c => c.name === 'total_centavos')) await db.prepare('ALTER TABLE bookings ADD COLUMN total_centavos INTEGER NOT NULL DEFAULT 25000').run();
   if (!columns.results.some(c => c.name === 'payment_status')) await db.prepare("ALTER TABLE bookings ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid'").run();
   if (!columns.results.some(c => c.name === 'player_name')) await db.prepare('ALTER TABLE bookings ADD COLUMN player_name TEXT').run();
+  if (!columns.results.some(c => c.name === 'preferred_court_number')) await db.prepare('ALTER TABLE bookings ADD COLUMN preferred_court_number INTEGER').run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_venue_slot').run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_confirmed_court_slot').run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_confirmed_schedule').run();
@@ -30,20 +31,20 @@ export async function saveCustomerProfile(input:{userId:string;email:string;full
   await env.DB.prepare('INSERT INTO customers (user_id,email,full_name,mobile,area,terms_accepted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET email=excluded.email,full_name=excluded.full_name,mobile=excluded.mobile,area=excluded.area,updated_at=excluded.updated_at').bind(input.userId,input.email,input.fullName,input.mobile,input.area,now,now,now).run();
 }
 
-export async function createBooking(input:{playerId:string;playerEmail:string;bookingDate:string;startTime:string;durationHours:number}) {
+export async function createBooking(input:{playerId:string;playerEmail:string;bookingDate:string;startTime:string;durationHours:number;preferredCourtNumber?:number}) {
   await ensureDatabase();
   const venue = await getVenueSettings() as {priceCentavos:number}|null;
   const totalCentavos = (venue?.priceCentavos ?? 25000) * input.durationHours;
   const now = new Date().toISOString();
   const id = `BP-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
-  await env.DB.prepare("INSERT INTO bookings (id,venue_id,player_id,player_email,booking_date,start_time,duration_hours,total_centavos,status,payment_method,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,'pending','pay_at_court',?,?)")
-    .bind(id,venueId,input.playerId,input.playerEmail,input.bookingDate,input.startTime,input.durationHours,totalCentavos,now,now).run();
+  await env.DB.prepare("INSERT INTO bookings (id,venue_id,player_id,player_email,booking_date,start_time,duration_hours,total_centavos,preferred_court_number,status,payment_method,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,'pending','pay_at_court',?,?)")
+    .bind(id,venueId,input.playerId,input.playerEmail,input.bookingDate,input.startTime,input.durationHours,totalCentavos,input.preferredCourtNumber??null,now,now).run();
   return {id,status:'pending',totalCentavos};
 }
 
 export async function listBookings() {
   await ensureDatabase();
-  return (await env.DB.prepare('SELECT b.id,COALESCE(b.player_name,c.full_name) AS playerName,b.player_email AS playerEmail,b.booking_date AS bookingDate,b.start_time AS startTime,b.duration_hours AS durationHours,b.total_centavos AS totalCentavos,b.court_number AS courtNumber,b.status,b.payment_status AS paymentStatus,b.created_at AS createdAt FROM bookings b LEFT JOIN customers c ON c.user_id=b.player_id WHERE b.venue_id=? ORDER BY b.booking_date,b.start_time,b.court_number').bind(venueId).all()).results;
+  return (await env.DB.prepare('SELECT b.id,COALESCE(b.player_name,c.full_name) AS playerName,b.player_email AS playerEmail,b.booking_date AS bookingDate,b.start_time AS startTime,b.duration_hours AS durationHours,b.total_centavos AS totalCentavos,b.court_number AS courtNumber,b.preferred_court_number AS preferredCourtNumber,b.status,b.payment_status AS paymentStatus,b.created_at AS createdAt FROM bookings b LEFT JOIN customers c ON c.user_id=b.player_id WHERE b.venue_id=? ORDER BY b.booking_date,b.start_time,b.court_number').bind(venueId).all()).results;
 }
 
 export async function listPlayerBookings(playerId:string) {
@@ -106,12 +107,14 @@ export async function decideBooking(id:string,status:'confirmed'|'rejected'|'che
     if(result.meta.changes!==1)throw new Error('Only confirmed bookings can be marked no-show.');
     return {courtNumber:null};
   }
-  const booking = await env.DB.prepare("SELECT booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours FROM bookings WHERE id=? AND venue_id=? AND status='pending'").bind(id,venueId).first<{bookingDate:string;startTime:string;durationHours:number}>();
+  const booking = await env.DB.prepare("SELECT booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,preferred_court_number AS preferredCourtNumber FROM bookings WHERE id=? AND venue_id=? AND status='pending'").bind(id,venueId).first<{bookingDate:string;startTime:string;durationHours:number;preferredCourtNumber:number|null}>();
   if (!booking) throw new Error('Booking is no longer pending.');
   const venue = await getVenueSettings() as {courtCount:number}|null;
   const start = minutes(booking.startTime);
   const end = start + booking.durationHours * 60;
-  for (let court = 1; court <= (venue?.courtCount ?? 1); court++) {
+  const courtCount=venue?.courtCount??1;
+  const courtOrder=booking.preferredCourtNumber&&booking.preferredCourtNumber<=courtCount?[booking.preferredCourtNumber,...Array.from({length:courtCount},(_,index)=>index+1).filter(court=>court!==booking.preferredCourtNumber)]:Array.from({length:courtCount},(_,index)=>index+1);
+  for (const court of courtOrder) {
     const result = await env.DB.prepare(`
       UPDATE bookings SET status='confirmed',court_number=?,updated_at=?
       WHERE id=? AND venue_id=? AND status='pending'
