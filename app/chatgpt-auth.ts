@@ -1,90 +1,59 @@
+import { env } from 'cloudflare:workers';
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 
-export type ChatGPTUser = {
-  userId: string;
-  displayName: string;
-  email: string;
-  fullName: string | null;
-};
-
-const USER_ID_HEADER = 'oai-authenticated-user-id';
-const USER_EMAIL_HEADER = 'oai-authenticated-user-email';
-const USER_FULL_NAME_HEADER = 'oai-authenticated-user-full-name';
-const USER_FULL_NAME_ENCODING_HEADER =
-  'oai-authenticated-user-full-name-encoding';
-const PERCENT_ENCODED_UTF8 = 'percent-encoded-utf-8';
-const SIGN_IN_PATH = '/signin-with-chatgpt';
-const SIGN_OUT_PATH = '/signout-with-chatgpt';
-const CALLBACK_PATH = '/callback';
+export type ChatGPTUser = { userId: string; displayName: string; email: string; fullName: string | null };
+const SESSION_COOKIE = 'boholplay_session';
 
 export async function getChatGPTUser(): Promise<ChatGPTUser | null> {
   const requestHeaders = await headers();
-  const userId = requestHeaders.get(USER_ID_HEADER);
-  const email = requestHeaders.get(USER_EMAIL_HEADER);
-  if (!userId || !email) return null;
-
-  const encodedFullName = requestHeaders.get(USER_FULL_NAME_HEADER);
-  const fullName =
-    encodedFullName &&
-    requestHeaders.get(USER_FULL_NAME_ENCODING_HEADER) === PERCENT_ENCODED_UTF8
-      ? safeDecodeURIComponent(encodedFullName)
-      : null;
-
-  return {
-    userId,
-    displayName: fullName ?? email,
-    email,
-    fullName,
-  };
+  const sitesId = requestHeaders.get('oai-authenticated-user-id');
+  const sitesEmail = requestHeaders.get('oai-authenticated-user-email');
+  if (sitesId && sitesEmail) {
+    const encodedName = requestHeaders.get('oai-authenticated-user-full-name');
+    const fullName = encodedName ? safeDecode(encodedName) : null;
+    return { userId: sitesId, email: sitesEmail, fullName, displayName: fullName ?? sitesEmail };
+  }
+  const token = readCookie(requestHeaders.get('cookie'), SESSION_COOKIE);
+  return token ? verifySession(token) : null;
 }
 
-export async function requireChatGPTUser(
-  returnTo: string,
-): Promise<ChatGPTUser> {
+export async function requireChatGPTUser(returnTo: string): Promise<ChatGPTUser> {
   const user = await getChatGPTUser();
   if (user) return user;
-
-  redirect(chatGPTSignInPath(returnTo));
+  redirect(`/api/auth/google/start?return_to=${encodeURIComponent(safeReturnTo(returnTo))}`);
 }
 
-export function chatGPTSignInPath(returnTo: string): string {
-  const safeReturnTo = safeRelativeReturnPath(returnTo);
-  return `${SIGN_IN_PATH}?return_to=${encodeURIComponent(safeReturnTo)}`;
+export async function createSession(user: ChatGPTUser): Promise<string> {
+  const body = encode(JSON.stringify({ ...user, exp: Date.now() + 604800000 }));
+  return `${body}.${await sign(body)}`;
 }
 
-export function chatGPTSignOutPath(returnTo = '/'): string {
-  const safeReturnTo = safeRelativeReturnPath(returnTo);
-  return `${SIGN_OUT_PATH}?return_to=${encodeURIComponent(safeReturnTo)}`;
-}
-
-function safeRelativeReturnPath(value: string): string {
-  if (!value.startsWith('/') || value.startsWith('//')) return '/';
-
-  let url: URL;
+async function verifySession(token: string): Promise<ChatGPTUser | null> {
+  const [body, signature] = token.split('.');
+  if (!body || !signature || (await sign(body)) !== signature) return null;
   try {
-    url = new URL(value, 'https://app.local');
-  } catch {
-    return '/';
-  }
-  if (url.origin !== 'https://app.local') return '/';
-  if (isReservedAuthPath(url.pathname)) return '/';
-
-  return `${url.pathname}${url.search}${url.hash}`;
+    const value = JSON.parse(decode(body)) as ChatGPTUser & { exp: number };
+    return value.email && value.userId && value.exp > Date.now()
+      ? { userId: value.userId, email: value.email, fullName: value.fullName, displayName: value.displayName }
+      : null;
+  } catch { return null; }
 }
 
-function isReservedAuthPath(pathname: string): boolean {
-  return (
-    pathname === SIGN_IN_PATH ||
-    pathname === SIGN_OUT_PATH ||
-    pathname === CALLBACK_PATH
-  );
+async function sign(value: string): Promise<string> {
+  if (!env.SESSION_SECRET) return '';
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(env.SESSION_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  return encodeBytes(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(value))));
 }
 
-function safeDecodeURIComponent(value: string): string | null {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return null;
-  }
+function readCookie(header: string | null, name: string): string | null {
+  const item = header?.split(';').map(v => v.trim()).find(v => v.startsWith(`${name}=`));
+  return item ? decodeURIComponent(item.slice(name.length + 1)) : null;
 }
+function safeReturnTo(value: string) { return value.startsWith('/') && !value.startsWith('//') ? value : '/'; }
+function encode(value: string) { return encodeBytes(new TextEncoder().encode(value)); }
+function encodeBytes(bytes: Uint8Array) { return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function decode(value: string) { return new TextDecoder().decode(Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))); }
+function safeDecode(value: string) { try { return decodeURIComponent(value); } catch { return null; } }
+
+export { SESSION_COOKIE };
