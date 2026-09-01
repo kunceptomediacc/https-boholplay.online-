@@ -13,8 +13,11 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL('https://boholplay.jomaechavez.chatgpt.site'),
   title: 'BoholPlay | Pickleball court reservations in Bohol',
   description: 'Find and request pickleball court schedules in Tagbilaran City and nearby Bohol areas.',
+  openGraph: { title: 'BoholPlay', description: 'Pickleball court reservations in Bohol', images: ['/og.png'] },
+  twitter: { card: 'summary_large_image', title: 'BoholPlay', description: 'Pickleball court reservations in Bohol', images: ['/og.png'] },
 };
 
 export default function RootLayout({
