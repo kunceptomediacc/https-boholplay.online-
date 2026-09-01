@@ -128,12 +128,18 @@ export async function getCourtOverview(bookingDate:string) {
   const courtCount=venue?.courtCount??1;
   const opening=Number((venue?.opensAt??'17:00').slice(0,2));
   const closing=Number((venue?.closesAt??'22:00').slice(0,2));
+  const manilaNow=new Date(Date.now()+8*60*60*1000);
+  const today=manilaNow.toISOString().slice(0,10);
+  const currentMinutes=manilaNow.getUTCHours()*60+manilaNow.getUTCMinutes();
+  const isClosed=bookingDate===today&&currentMinutes>=closing*60;
   const active=(await env.DB.prepare("SELECT court_number AS courtNumber,start_time AS startTime,duration_hours AS durationHours FROM bookings WHERE venue_id=? AND booking_date=? AND status IN ('confirmed','checked_in') AND court_number IS NOT NULL").bind(venueId,bookingDate).all<{courtNumber:number;startTime:string;durationHours:number}>()).results;
   return Array.from({length:courtCount},(_,index)=>{
     const courtNumber=index+1;
     const bookings=active.filter(row=>row.courtNumber===courtNumber);
-    const availableSlots=Array.from({length:Math.max(0,closing-opening)},(_,slot)=>opening+slot).filter(hour=>!bookings.some(row=>{const start=Number(row.startTime.slice(0,2));return hour<start+row.durationHours&&hour+1>start}));
-    return {courtNumber,available:availableSlots.length>0,nextAvailable:availableSlots[0]?`${String(availableSlots[0]).padStart(2,'0')}:00`:null};
+    const futureHours=Array.from({length:Math.max(0,closing-opening)},(_,slot)=>opening+slot).filter(hour=>bookingDate!==today||hour*60>=currentMinutes);
+    const availableSlots=futureHours.filter(hour=>!bookings.some(row=>{const start=Number(row.startTime.slice(0,2));return hour<start+row.durationHours&&hour+1>start}));
+    const status=isClosed||futureHours.length===0?'closed':availableSlots.length>0?'available':'fully_booked';
+    return {courtNumber,status,nextAvailable:status==='available'&&availableSlots[0]?`${String(availableSlots[0]).padStart(2,'0')}:00`:null};
   });
 }
 
