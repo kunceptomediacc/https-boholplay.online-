@@ -38,6 +38,8 @@ export async function createBooking(input:{playerId:string;playerEmail:string;bo
   const now = new Date().toISOString();
   const id = `BP-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
   const start=minutes(input.startTime),end=start+input.durationHours*60;
+  const venueWithHours=venue as {priceCentavos:number;courtCount:number;opensAt?:string;closesAt?:string}|null;
+  if(start<minutes(venueWithHours?.opensAt??'17:00')||end>minutes(venueWithHours?.closesAt??'22:00'))throw new Error('Choose a time within the venue operating hours.');
   const courtCount=venue?.courtCount??1;
   const courtOrder=input.preferredCourtNumber&&input.preferredCourtNumber<=courtCount
     ?[input.preferredCourtNumber,...Array.from({length:courtCount},(_,index)=>index+1).filter(court=>court!==input.preferredCourtNumber)]
@@ -170,6 +172,17 @@ export async function updateCourtCount(courtCount:number) {
   const highest = await env.DB.prepare("SELECT MAX(court_number) AS highest FROM bookings WHERE venue_id=? AND status='confirmed'").bind(venueId).first<{highest:number|null}>();
   if ((highest?.highest ?? 0) > courtCount) throw new Error(`Court ${highest!.highest} still has a confirmed booking.`);
   return env.DB.prepare('UPDATE venues SET court_count=? WHERE id=?').bind(courtCount,venueId).run();
+}
+
+export async function updateVenueOperations(opensAt:string,closesAt:string) {
+  await ensureDatabase();
+  const opening=minutes(opensAt),closing=minutes(closesAt);
+  if(!/^\d{2}:00$/.test(opensAt)||!/^\d{2}:00$/.test(closesAt)||opening<5*60||closing>24*60||closing-opening<60)throw new Error('Choose valid opening and closing hours at least one hour apart.');
+  const today=new Date(Date.now()+8*60*60*1000).toISOString().slice(0,10);
+  const conflict=await env.DB.prepare("SELECT id FROM bookings WHERE venue_id=? AND booking_date>=? AND status IN ('confirmed','checked_in') AND ((CAST(substr(start_time,1,2) AS INTEGER)*60 + CAST(substr(start_time,4,2) AS INTEGER)) < ? OR (CAST(substr(start_time,1,2) AS INTEGER)*60 + CAST(substr(start_time,4,2) AS INTEGER) + duration_hours*60) > ?) LIMIT 1").bind(venueId,today,opening,closing).first();
+  if(conflict)throw new Error('An existing booking falls outside those hours. Move or cancel it before changing operations.');
+  await env.DB.prepare('UPDATE venues SET opens_at=?,closes_at=? WHERE id=?').bind(opensAt,closesAt,venueId).run();
+  return getVenueSettings();
 }
 
 export async function updatePaymentStatus(id:string,paymentStatus:'paid'|'unpaid') {

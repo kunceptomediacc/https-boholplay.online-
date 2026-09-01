@@ -7,7 +7,7 @@ import { Card, CardContent } from '@/components/ui/card';
 type PlayerBooking={id:string;bookingDate:string;startTime:string;durationHours:number;totalCentavos:number;courtNumber:number|null;status:string};
 type CourtAvailability={courtNumber:number;status:'available'|'fully_booked'|'closed';nextAvailable:string|null};
 type SlotAvailability={startTime:string;available:boolean};
-const slots=[{label:'5:00 PM',value:'17:00'},{label:'6:00 PM',value:'18:00'},{label:'7:00 PM',value:'19:00'},{label:'8:00 PM',value:'20:00'},{label:'9:00 PM',value:'21:00'}];
+const timeLabel=(value:string)=>{const hour=Number(value.slice(0,2));return `${hour>12?hour-12:hour}:00 ${hour>=12?'PM':'AM'}`};
 const manilaDate=(offsetDays=0)=>new Date(Date.now()+8*60*60*1000+offsetDays*86400000).toISOString().slice(0,10);
 const today=manilaDate();
 const tomorrow=manilaDate(1);
@@ -30,16 +30,18 @@ export function BookingExperience({signedIn,userEmail,courts}:{signedIn:boolean;
   const [liveCourts,setLiveCourts]=useState(courts);
   const [overviewDate,setOverviewDate]=useState(today);
   const [slotAvailability,setSlotAvailability]=useState<SlotAvailability[]>([]);
+  const [venueHours,setVenueHours]=useState({opensAt:'17:00',closesAt:'22:00'});
   const [registration,setRegistration]=useState({fullName:'',mobile:'',area:'Tagbilaran City, Bohol',accepted:false});
   const [quickCourt,setQuickCourt]=useState<number|null>(null);
   const [expandedQr,setExpandedQr]=useState<string|null>(null);
   const loadBookings=useCallback(async()=>{if(!signedIn)return;const response=await fetch('/api/bookings');const data=await response.json();if(response.ok)setBookings(data.bookings??[])},[signedIn]);
   useEffect(()=>{loadBookings()},[loadBookings]);
   useEffect(()=>{let cancelled=false;const refresh=async()=>{const response=await fetch(`/api/availability?date=${overviewDate}&duration=1`,{cache:'no-store'});const data=await response.json();if(response.ok&&!cancelled)setLiveCourts(data.courts??[])};refresh();const timer=setInterval(refresh,30000);return()=>{cancelled=true;clearInterval(timer)}},[overviewDate]);
-  useEffect(()=>{let cancelled=false;const refresh=async()=>{const response=await fetch(`/api/availability?date=${bookingDate}&duration=${durationHours}`,{cache:'no-store'});const data=await response.json();if(response.ok&&!cancelled){const next:SlotAvailability[]=data.slots??[];setSlotAvailability(next);if(startTime&&!next.some(slot=>slot.startTime===startTime&&slot.available))setStartTime(null)}};refresh();return()=>{cancelled=true}},[bookingDate,durationHours,startTime]);
+  useEffect(()=>{let cancelled=false;const refresh=async()=>{const response=await fetch(`/api/availability?date=${bookingDate}&duration=${durationHours}`,{cache:'no-store'});const data=await response.json();if(response.ok&&!cancelled){const next:SlotAvailability[]=data.slots??[];setSlotAvailability(next);if(data.venue)setVenueHours({opensAt:data.venue.opensAt,closesAt:data.venue.closesAt});if(startTime&&!next.some(slot=>slot.startTime===startTime&&slot.available))setStartTime(null)}};refresh();return()=>{cancelled=true}},[bookingDate,durationHours,startTime]);
   const selectedHour=Number(startTime?.slice(0,2));
-  const validSlots=slots.filter(slot=>Number(slot.value.slice(0,2))+durationHours<=22);
-  const selectedLabel=slots.find(slot=>slot.value===startTime)?.label;
+  const validSlots=slotAvailability.map(slot=>({label:timeLabel(slot.startTime),value:slot.startTime}));
+  const slots=validSlots,closingHour=Number(venueHours.closesAt.slice(0,2));
+  const selectedLabel=startTime?timeLabel(startTime):'';
 
   async function requestBooking(preferredCourtNumber?:unknown){
     if(!signedIn){window.location.href='/api/auth/google/start?return_to=/';return}
