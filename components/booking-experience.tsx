@@ -11,7 +11,7 @@ const timeLabel=(value:string)=>{const hour=Number(value.slice(0,2));return `${h
 const manilaDate=(offsetDays=0)=>new Date(Date.now()+8*60*60*1000+offsetDays*86400000).toISOString().slice(0,10);
 const today=manilaDate();
 const tomorrow=manilaDate(1);
-const maxDate=manilaDate(60);
+const maxDate=manilaDate(30);
 const money=new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP',maximumFractionDigits:0});
 function endTime(booking:PlayerBooking){return `${String(Number(booking.startTime.slice(0,2))+booking.durationHours).padStart(2,'0')}:00`}
 

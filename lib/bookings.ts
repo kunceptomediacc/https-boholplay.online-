@@ -224,6 +224,25 @@ export async function createMaintenance(input:{bookingDate:string;startTime:stri
   return {courtNumbers:freeCourts};
 }
 
+export async function createBulkBooking(input:{playerName:string;bookingDate:string;startTime:string;durationHours:number;courtCount:number;paymentStatus:'paid'|'unpaid'}) {
+  await ensureDatabase();
+  const venue=await getVenueSettings() as {courtCount:number;opensAt:string;closesAt:string;priceCentavos:number}|null;
+  const today=new Date(Date.now()+8*60*60*1000).toISOString().slice(0,10),maximum=new Date(Date.now()+8*60*60*1000+30*86400000).toISOString().slice(0,10);
+  const start=minutes(input.startTime),end=start+input.durationHours*60;
+  if(input.bookingDate<today||input.bookingDate>maximum)throw new Error('Bulk bookings must be within the next 30 days.');
+  if(!venue||input.courtCount<1||input.courtCount>venue.courtCount)throw new Error('Choose a valid number of courts.');
+  if(start<minutes(venue.opensAt)||end>minutes(venue.closesAt))throw new Error('Bulk booking must be within venue operating hours.');
+  const occupied=(await env.DB.prepare("SELECT court_number AS courtNumber,start_time AS startTime,duration_hours AS durationHours FROM bookings WHERE venue_id=? AND booking_date=? AND status IN ('confirmed','checked_in') AND court_number IS NOT NULL").bind(venueId,input.bookingDate).all<{courtNumber:number;startTime:string;durationHours:number}>()).results;
+  const freeCourts=Array.from({length:venue.courtCount},(_,index)=>index+1).filter(courtNumber=>!occupied.some(row=>row.courtNumber===courtNumber&&start<minutes(row.startTime)+row.durationHours*60&&end>minutes(row.startTime))).slice(0,input.courtCount);
+  if(freeCourts.length<input.courtCount)throw new Error(`Only ${freeCourts.length} courts are free during that schedule.`);
+  const now=new Date().toISOString(),group=crypto.randomUUID().slice(0,8).toUpperCase(),total=(venue.priceCentavos??25000)*input.durationHours;
+  const results=await env.DB.batch(freeCourts.map(courtNumber=>env.DB.prepare(`INSERT INTO bookings (id,venue_id,player_id,player_name,player_email,booking_date,start_time,duration_hours,total_centavos,court_number,status,payment_method,payment_status,created_at,updated_at)
+    SELECT ?,?,?,?,?,?,?,?,?,?,'confirmed','pay_at_court',?,?,? WHERE NOT EXISTS (SELECT 1 FROM bookings occupied WHERE occupied.venue_id=? AND occupied.booking_date=? AND occupied.court_number=? AND occupied.status IN ('confirmed','checked_in') AND (CAST(substr(occupied.start_time,1,2) AS INTEGER)*60 + CAST(substr(occupied.start_time,4,2) AS INTEGER)) < ? AND (CAST(substr(occupied.start_time,1,2) AS INTEGER)*60 + CAST(substr(occupied.start_time,4,2) AS INTEGER) + occupied.duration_hours*60) > ?)`)
+    .bind(`BK-${group}-${courtNumber}`,venueId,`bulk:${group}`,input.playerName,'Owner bulk booking',input.bookingDate,input.startTime,input.durationHours,total,courtNumber,input.paymentStatus,now,now,venueId,input.bookingDate,courtNumber,end,start)));
+  if(results.some(result=>result.meta.changes!==1)){await env.DB.prepare('DELETE FROM bookings WHERE player_id=?').bind(`bulk:${group}`).run();throw new Error('That schedule was just taken. No bulk booking was saved.');}
+  return {courtNumbers:freeCourts,totalCentavos:total*freeCourts.length};
+}
+
 export async function getScheduleAvailability(bookingDate:string,durationHours:number) {
   const venue=await getVenueSettings() as {courtCount:number;opensAt:string;closesAt:string}|null;
   const courtCount=venue?.courtCount??1;

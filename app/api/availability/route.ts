@@ -2,7 +2,7 @@ import { getCourtOverview, getScheduleAvailability, getVenueSettings } from '@/l
 
 export async function GET(request:Request){
   const today=new Date(Date.now()+8*60*60*1000).toISOString().slice(0,10);
-  const maxDate=new Date(new Date(`${today}T00:00:00Z`).getTime()+60*86400000).toISOString().slice(0,10);
+  const maxDate=new Date(new Date(`${today}T00:00:00Z`).getTime()+30*86400000).toISOString().slice(0,10);
   const url=new URL(request.url);
   const date=url.searchParams.get('date')??today;
   const duration=Number(url.searchParams.get('duration')??1);
