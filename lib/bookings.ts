@@ -36,6 +36,23 @@ export async function listBookings() {
   return (await env.DB.prepare('SELECT id,player_email AS playerEmail,booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,total_centavos AS totalCentavos,court_number AS courtNumber,status,created_at AS createdAt FROM bookings WHERE venue_id=? ORDER BY booking_date,start_time,court_number').bind(venueId).all()).results;
 }
 
+export async function listPlayerBookings(playerId:string) {
+  await ensureDatabase();
+  return (await env.DB.prepare('SELECT id,booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,total_centavos AS totalCentavos,court_number AS courtNumber,status,created_at AS createdAt FROM bookings WHERE venue_id=? AND player_id=? ORDER BY booking_date DESC,start_time DESC').bind(venueId,playerId).all()).results;
+}
+
+export async function cancelBooking(id:string,playerId:string) {
+  await ensureDatabase();
+  const booking=await env.DB.prepare("SELECT booking_date AS bookingDate,start_time AS startTime,status FROM bookings WHERE id=? AND venue_id=? AND player_id=?").bind(id,venueId,playerId).first<{bookingDate:string;startTime:string;status:string}>();
+  if(!booking)throw new Error('Booking was not found.');
+  if(!['pending','confirmed'].includes(booking.status))throw new Error('This booking can no longer be cancelled.');
+  const startsAt=new Date(`${booking.bookingDate}T${booking.startTime}:00+08:00`).getTime();
+  if(startsAt-Date.now()<2*60*60*1000)throw new Error('Online cancellation closes two hours before the booking.');
+  const result=await env.DB.prepare("UPDATE bookings SET status='cancelled',court_number=NULL,updated_at=? WHERE id=? AND venue_id=? AND player_id=? AND status IN ('pending','confirmed')").bind(new Date().toISOString(),id,venueId,playerId).run();
+  if(result.meta.changes!==1)throw new Error('Booking status changed. Refresh and try again.');
+  return {id,status:'cancelled'};
+}
+
 export async function decideBooking(id:string,status:'confirmed'|'rejected') {
   await ensureDatabase();
   const now = new Date().toISOString();

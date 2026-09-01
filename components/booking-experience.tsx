@@ -1,20 +1,15 @@
 'use client';
-
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { CalendarDays, Check, ChevronRight, Clock3, MapPin, ShieldCheck } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 
-const slots = [
-  {label:'5:00 PM',value:'17:00'},
-  {label:'6:00 PM',value:'18:00'},
-  {label:'7:00 PM',value:'19:00'},
-  {label:'8:00 PM',value:'20:00'},
-  {label:'9:00 PM',value:'21:00'},
-];
-const today = new Date().toISOString().slice(0,10);
-const maxDate = new Date(Date.now()+60*86400000).toISOString().slice(0,10);
-const money = new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP',maximumFractionDigits:0});
+type PlayerBooking={id:string;bookingDate:string;startTime:string;durationHours:number;totalCentavos:number;courtNumber:number|null;status:string};
+const slots=[{label:'5:00 PM',value:'17:00'},{label:'6:00 PM',value:'18:00'},{label:'7:00 PM',value:'19:00'},{label:'8:00 PM',value:'20:00'},{label:'9:00 PM',value:'21:00'}];
+const today=new Date().toISOString().slice(0,10);
+const maxDate=new Date(Date.now()+60*86400000).toISOString().slice(0,10);
+const money=new Intl.NumberFormat('en-PH',{style:'currency',currency:'PHP',maximumFractionDigits:0});
+function endTime(booking:PlayerBooking){return `${String(Number(booking.startTime.slice(0,2))+booking.durationHours).padStart(2,'0')}:00`}
 
 export function BookingExperience({signedIn,userEmail}:{signedIn:boolean;userEmail:string|null}) {
   const [bookingDate,setBookingDate]=useState(today);
@@ -23,21 +18,41 @@ export function BookingExperience({signedIn,userEmail}:{signedIn:boolean;userEma
   const [requested,setRequested]=useState(false);
   const [reference,setReference]=useState('');
   const [error,setError]=useState('');
+  const [notice,setNotice]=useState('');
   const [saving,setSaving]=useState(false);
-  const selectedHour = Number(startTime?.slice(0,2));
-  const validSlots = slots.filter(slot => Number(slot.value.slice(0,2))+durationHours<=22);
-  const selectedLabel = slots.find(slot=>slot.value===startTime)?.label;
+  const [bookings,setBookings]=useState<PlayerBooking[]>([]);
+  const loadBookings=useCallback(async()=>{if(!signedIn)return;const response=await fetch('/api/bookings');const data=await response.json();if(response.ok)setBookings(data.bookings??[])},[signedIn]);
+  useEffect(()=>{loadBookings()},[loadBookings]);
+  const selectedHour=Number(startTime?.slice(0,2));
+  const validSlots=slots.filter(slot=>Number(slot.value.slice(0,2))+durationHours<=22);
+  const selectedLabel=slots.find(slot=>slot.value===startTime)?.label;
 
-  async function requestBooking() {
-    if (!signedIn) { window.location.href='/api/auth/google/start?return_to=/'; return; }
-    setSaving(true); setError('');
+  async function requestBooking(){
+    if(!signedIn){window.location.href='/api/auth/google/start?return_to=/';return}
+    setSaving(true);setError('');
     const response=await fetch('/api/bookings',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({bookingDate,startTime,durationHours})});
-    const data=await response.json(); setSaving(false);
+    const data=await response.json();setSaving(false);
     if(!response.ok){setError(data.error??'Unable to request this schedule.');return}
-    setReference(data.id); setRequested(true);
+    setReference(data.id);setRequested(true);await loadBookings();
+  }
+  async function cancelBooking(id:string){
+    if(!window.confirm('Cancel this booking? The owner will keep a cancelled record.'))return;
+    setNotice('');
+    const response=await fetch(`/api/bookings?id=${encodeURIComponent(id)}`,{method:'DELETE'});
+    const data=await response.json();
+    setNotice(response.ok?'Booking cancelled.':data.error??'Unable to cancel booking.');
+    await loadBookings();
   }
 
-  if(requested)return <main className="confirmation-shell"><section className="confirmation-card"><span className="confirmation-icon"><Check/></span><p className="eyebrow">Request sent</p><h1>Waiting for venue confirmation</h1><p className="lede">The owner will check availability across the full reservation and assign one court.</p><div className="confirmation-details"><div><span>Reference</span><strong>{reference}</strong></div><div><span>Schedule</span><strong>{bookingDate} · {selectedLabel}</strong></div><div><span>Duration</span><strong>{durationHours} {durationHours===1?'hour':'hours'}</strong></div><div><span>Total</span><strong>{money.format(durationHours*250)}</strong></div></div><Button size="lg" className="h-12 rounded-xl px-6" onClick={()=>{setRequested(false);setStartTime(null)}}>Book another time</Button></section></main>;
+  if(requested)return <main className="confirmation-shell"><section className="confirmation-card"><span className="confirmation-icon"><Check/></span><p className="eyebrow">Request sent</p><h1>Waiting for venue confirmation</h1><p className="lede">The owner will check availability across the full reservation and assign one court.</p><div className="confirmation-details"><div><span>Reference</span><strong>{reference}</strong></div><div><span>Schedule</span><strong>{bookingDate} · {selectedLabel}</strong></div><div><span>Duration</span><strong>{durationHours} {durationHours===1?'hour':'hours'}</strong></div><div><span>Total</span><strong>{money.format(durationHours*250)}</strong></div></div><Button size="lg" className="h-12 rounded-xl px-6" onClick={()=>{setRequested(false);setStartTime(null)}}>View my bookings</Button></section></main>;
 
-  return <main className="app-shell"><header className="site-header"><a className="wordmark" href="#">Bohol<span>Play</span></a><nav><a href="#courts">Courts</a><a href="/owner">Venue dashboard</a>{signedIn?<span className="signed-in">{userEmail}</span>:<a className="sign-in-link" href="/api/auth/google/start?return_to=/">Sign in with Google</a>}</nav></header><section className="booking-layout" id="courts"><div className="court-panel"><div className="court-visual" aria-label="Pickleball court diagram"><div className="court-lines"><span>First pilot venue</span></div></div><div className="court-copy"><div><p className="eyebrow">Tagbilaran City · Bohol</p><h1>Tagbilaran Pickleball Court</h1><p className="location"><MapPin/> Poblacion, Tagbilaran City · 1.8 km away</p></div><div className="rate"><strong>₱250</strong><span>per hour</span></div></div><div className="venue-notes"><span><Clock3/> 5:00–10:00 PM</span><span><ShieldCheck/> Owner-confirmed booking</span><span><CalendarDays/> Book up to 60 days ahead</span></div></div><Card className="booking-card"><CardContent className="space-y-6"><div><p className="eyebrow">Reserve a court</p><h2>Choose your schedule</h2><p className="supporting">Choose any date in the next 60 days and reserve up to three hours.</p></div><div><label className="field-label" htmlFor="booking-date">Date</label><input className="calendar-input" id="booking-date" type="date" min={today} max={maxDate} value={bookingDate} onChange={event=>{setBookingDate(event.target.value);setError('')}}/></div><div><div className="field-label">Duration</div><div className="duration-grid">{[1,2,3].map(hours=><button key={hours} className={durationHours===hours?'selected':''} onClick={()=>{setDurationHours(hours);if(startTime&&Number(startTime.slice(0,2))+hours>22)setStartTime(null);setError('')}}>{hours} {hours===1?'hour':'hours'}</button>)}</div></div><div><div className="field-label">Start time</div><div className="slot-grid">{validSlots.map(slot=><button key={slot.value} className={`slot-option ${startTime===slot.value?'selected':''}`} onClick={()=>{setStartTime(slot.value);setError('')}}>{slot.label}</button>)}</div>{startTime&&<p className="time-range">Ends at {String(selectedHour+durationHours>12?selectedHour+durationHours-12:selectedHour+durationHours)}:00 {selectedHour+durationHours>=12?'PM':'AM'}</p>}</div><div className="booking-summary"><div><span>Total</span><strong>{money.format(durationHours*250)}</strong></div><p>{durationHours} {durationHours===1?'hour':'hours'} · Payment collected at the court.</p></div>{error&&<p className="booking-error" role="alert">{error}</p>}<Button size="lg" disabled={!bookingDate||!startTime||saving} className="h-13 w-full rounded-xl text-base" onClick={requestBooking}>{saving?'Sending request…':signedIn?'Request booking':'Sign in to request'} <ChevronRight/></Button></CardContent></Card></section><footer><span>Validation pilot for Tagbilaran and nearby Bohol communities.</span><span>Manual payment · Controlled venue onboarding</span></footer></main>;
+  return <main className="app-shell">
+    <header className="site-header"><a className="wordmark" href="#">Bohol<span>Play</span></a><nav><a href="#courts">Courts</a>{signedIn&&<a href="#my-bookings">My bookings</a>}<a href="/owner">Venue dashboard</a>{signedIn?<span className="signed-in">{userEmail}</span>:<a className="sign-in-link" href="/api/auth/google/start?return_to=/">Sign in with Google</a>}</nav></header>
+    <section className="booking-layout" id="courts">
+      <div className="court-panel"><div className="court-visual" aria-label="Pickleball court diagram"><div className="court-lines"><span>First pilot venue</span></div></div><div className="court-copy"><div><p className="eyebrow">Tagbilaran City · Bohol</p><h1>Tagbilaran Pickleball Court</h1><p className="location"><MapPin/> Poblacion, Tagbilaran City · 1.8 km away</p></div><div className="rate"><strong>₱250</strong><span>per hour</span></div></div><div className="venue-notes"><span><Clock3/> 5:00–10:00 PM</span><span><ShieldCheck/> Owner-confirmed booking</span><span><CalendarDays/> Book up to 60 days ahead</span></div></div>
+      <Card className="booking-card"><CardContent className="space-y-6"><div><p className="eyebrow">Reserve a court</p><h2>Choose your schedule</h2><p className="supporting">Choose any date in the next 60 days and reserve up to three hours.</p></div><div><label className="field-label" htmlFor="booking-date">Date</label><input className="calendar-input" id="booking-date" type="date" min={today} max={maxDate} value={bookingDate} onChange={event=>{setBookingDate(event.target.value);setError('')}}/></div><div><div className="field-label">Duration</div><div className="duration-grid">{[1,2,3].map(hours=><button key={hours} className={durationHours===hours?'selected':''} onClick={()=>{setDurationHours(hours);if(startTime&&Number(startTime.slice(0,2))+hours>22)setStartTime(null);setError('')}}>{hours} {hours===1?'hour':'hours'}</button>)}</div></div><div><div className="field-label">Start time</div><div className="slot-grid">{validSlots.map(slot=><button key={slot.value} className={`slot-option ${startTime===slot.value?'selected':''}`} onClick={()=>{setStartTime(slot.value);setError('')}}>{slot.label}</button>)}</div>{startTime&&<p className="time-range">Ends at {String(selectedHour+durationHours>12?selectedHour+durationHours-12:selectedHour+durationHours)}:00 {selectedHour+durationHours>=12?'PM':'AM'}</p>}</div><div className="booking-summary"><div><span>Total</span><strong>{money.format(durationHours*250)}</strong></div><p>{durationHours} {durationHours===1?'hour':'hours'} · Payment collected at the court.</p></div>{error&&<p className="booking-error" role="alert">{error}</p>}<Button size="lg" disabled={!bookingDate||!startTime||saving} className="h-13 w-full rounded-xl text-base" onClick={requestBooking}>{saving?'Sending request…':signedIn?'Request booking':'Sign in to request'} <ChevronRight/></Button></CardContent></Card>
+    </section>
+    {signedIn&&<section className="my-bookings" id="my-bookings"><div><p className="eyebrow">Customer dashboard</p><h2>My bookings</h2><p>Cancellation is available until two hours before play.</p></div>{notice&&<div className="owner-notice" role="status">{notice}</div>}<div className="booking-history">{bookings.length===0?<p className="owner-empty">You have no bookings yet.</p>:bookings.map(booking=><article key={booking.id}><div><strong>{booking.bookingDate}</strong><span>{booking.startTime}–{endTime(booking)} · {booking.durationHours} {booking.durationHours===1?'hour':'hours'}</span></div><div><span className={`status-pill status-${booking.status}`}>{booking.status}</span><strong>{money.format(booking.totalCentavos/100)}</strong>{booking.courtNumber&&<small>Court {booking.courtNumber}</small>}</div>{['pending','confirmed'].includes(booking.status)&&<Button variant="outline" onClick={()=>cancelBooking(booking.id)}>Cancel booking</Button>}</article>)}</div></section>}
+    <footer><span>Validation pilot for Tagbilaran and nearby Bohol communities.</span><span>Manual payment · Controlled venue onboarding</span></footer>
+  </main>;
 }
