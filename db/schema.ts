@@ -3,6 +3,7 @@ import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core
 export const venues = sqliteTable('venues', {
   id: text('id').primaryKey(), name: text('name').notNull(), area: text('area').notNull(),
   priceCentavos: integer('price_centavos').notNull(), opensAt: text('opens_at').notNull(), closesAt: text('closes_at').notNull(),
+  courtCount: integer('court_count').notNull().default(1),
 });
 
 export const bookings = sqliteTable('bookings', {
