@@ -9,7 +9,7 @@ export async function GET(){
 export async function POST(request:Request){
   const user=await getChatGPTUser(); if(!user)return Response.json({error:'Sign in is required.'},{status:401});
   const body=await request.json().catch(()=>null) as {bookingDate?:string;startTime?:string;durationHours?:number;participantCount?:number;preferredCourtNumber?:number}|null;
-  const today=new Date(); const min=today.toISOString().slice(0,10); const max=new Date(today.getTime()+30*86400000).toISOString().slice(0,10);
+  const manilaNow=Date.now()+8*60*60*1000; const min=new Date(manilaNow).toISOString().slice(0,10); const max=new Date(manilaNow+30*86400000).toISOString().slice(0,10);
   const duration=Number(body?.durationHours);
   const startHour=Number(body?.startTime?.slice(0,2));
   const participantCount=Number(body?.participantCount??4);

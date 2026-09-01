@@ -404,7 +404,7 @@ export function TournamentManager() {
           <b>3rd · {money.format(suggested.third)}</b>
         </aside>
       </section>
-      <section className="tournament-list">
+      <section className="tournament-list" id="brackets">
         <h2>Saved tournaments</h2>
         {tournaments.length === 0 ? (
           <div className="owner-empty">No tournaments yet.</div>
