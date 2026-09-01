@@ -210,6 +210,20 @@ export async function createWalkIn(input:{playerName:string;bookingDate:string;c
   return {id,status:'confirmed',courtNumber:input.courtNumber};
 }
 
+export async function createMaintenance(input:{bookingDate:string;startTime:string;durationHours:number;courtCount:number}) {
+  await ensureDatabase();
+  const venue=await getVenueSettings() as {courtCount:number;opensAt:string;closesAt:string}|null;
+  const start=minutes(input.startTime),end=start+input.durationHours*60;
+  if(!venue||input.courtCount<1||input.courtCount>venue.courtCount)throw new Error('Choose a valid number of courts.');
+  if(start<minutes(venue.opensAt)||end>minutes(venue.closesAt))throw new Error('Maintenance must be within venue operating hours.');
+  const occupied=(await env.DB.prepare("SELECT court_number AS courtNumber,start_time AS startTime,duration_hours AS durationHours FROM bookings WHERE venue_id=? AND booking_date=? AND status IN ('confirmed','checked_in') AND court_number IS NOT NULL").bind(venueId,input.bookingDate).all<{courtNumber:number;startTime:string;durationHours:number}>()).results;
+  const freeCourts=Array.from({length:venue.courtCount},(_,index)=>index+1).filter(courtNumber=>!occupied.some(row=>row.courtNumber===courtNumber&&start<minutes(row.startTime)+row.durationHours*60&&end>minutes(row.startTime))).slice(0,input.courtCount);
+  if(freeCourts.length<input.courtCount)throw new Error(`Only ${freeCourts.length} courts are free during that maintenance window.`);
+  const now=new Date().toISOString(),group=crypto.randomUUID().slice(0,8).toUpperCase();
+  await env.DB.batch(freeCourts.map(courtNumber=>env.DB.prepare("INSERT INTO bookings (id,venue_id,player_id,player_name,player_email,booking_date,start_time,duration_hours,total_centavos,court_number,status,payment_method,payment_status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,'confirmed','maintenance','paid',?,?)").bind(`MT-${group}-${courtNumber}`,venueId,`maintenance:${group}`,'Scheduled maintenance','Venue maintenance',input.bookingDate,input.startTime,input.durationHours,0,courtNumber,now,now)));
+  return {courtNumbers:freeCourts};
+}
+
 export async function getScheduleAvailability(bookingDate:string,durationHours:number) {
   const venue=await getVenueSettings() as {courtCount:number;opensAt:string;closesAt:string}|null;
   const courtCount=venue?.courtCount??1;
