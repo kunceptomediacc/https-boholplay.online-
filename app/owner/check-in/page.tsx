@@ -1,10 +1,9 @@
-import { requireChatGPTUser } from '@/app/chatgpt-auth';
+import { requireOwner } from '@/app/owner-auth';
 import { getBookingForCheckIn, verifyQrToken } from '@/lib/bookings';
 
 export const dynamic='force-dynamic';
 export default async function CheckInPage({searchParams}:{searchParams:Promise<{id?:string;token?:string}>}){
-  const user=await requireChatGPTUser('/owner/check-in');
-  if(user.email!=='jomaechavez@gmail.com')return <main className="confirmation-shell"><section className="confirmation-card"><h1>Owner access required</h1></section></main>;
+  await requireOwner();
   const {id,token}=await searchParams;
   const valid=Boolean(id&&token&&await verifyQrToken(id,token));
   const booking=valid&&id?await getBookingForCheckIn(id):null;

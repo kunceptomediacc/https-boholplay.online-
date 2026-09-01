@@ -1,0 +1,3 @@
+import { createOwnerSession, OWNER_COOKIE, validOwnerCredentials } from '@/app/owner-auth';
+
+export async function POST(request:Request){const body=await request.json().catch(()=>null) as {username?:string;password?:string}|null;const username=body?.username?.trim()??'',password=body?.password??'';if(!validOwnerCredentials(username,password))return Response.json({error:'Incorrect username or password.'},{status:401});const token=await createOwnerSession(username);return new Response(JSON.stringify({ok:true}),{headers:{'content-type':'application/json','set-cookie':`${OWNER_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=86400`}})}

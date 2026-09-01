@@ -1,7 +1,7 @@
-import { getChatGPTUser } from '@/app/chatgpt-auth';
+import { getOwnerSession } from '@/app/owner-auth';
 import { createBulkBooking, createMaintenance, createWalkIn, decideBooking, getVenueSettings, listBookings, updateCourtCount, updatePaymentStatus, updateVenueOperations } from '@/lib/bookings';
 
-async function owner(){const user=await getChatGPTUser();return user&&['seedy@sites.test','jomaechavez@gmail.com'].includes(user.email)?user:null;}
+async function owner(){return getOwnerSession();}
 export async function GET(){if(!await owner())return Response.json({error:'Owner access required.'},{status:403});return Response.json({bookings:await listBookings(),venue:await getVenueSettings()});}
 
 export async function POST(request:Request){
