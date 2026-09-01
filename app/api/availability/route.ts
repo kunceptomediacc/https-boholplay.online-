@@ -1,6 +1,12 @@
-import { getCourtOverview } from '@/lib/bookings';
+import { getCourtOverview, getScheduleAvailability } from '@/lib/bookings';
 
-export async function GET(){
+export async function GET(request:Request){
   const today=new Date(Date.now()+8*60*60*1000).toISOString().slice(0,10);
-  return Response.json({date:today,courts:await getCourtOverview(today)},{headers:{'cache-control':'no-store'}});
+  const maxDate=new Date(new Date(`${today}T00:00:00Z`).getTime()+60*86400000).toISOString().slice(0,10);
+  const url=new URL(request.url);
+  const date=url.searchParams.get('date')??today;
+  const duration=Number(url.searchParams.get('duration')??1);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||date<today||date>maxDate||![1,2,3].includes(duration)) return Response.json({error:'Invalid date or duration.'},{status:400});
+  const [courts,slots]=await Promise.all([getCourtOverview(date),getScheduleAvailability(date,duration)]);
+  return Response.json({date,courts,slots},{headers:{'cache-control':'no-store'}});
 }

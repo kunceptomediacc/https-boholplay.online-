@@ -150,4 +150,24 @@ export async function updateCourtCount(courtCount:number) {
   return env.DB.prepare('UPDATE venues SET court_count=? WHERE id=?').bind(courtCount,venueId).run();
 }
 
+export async function getScheduleAvailability(bookingDate:string,durationHours:number) {
+  const venue=await getVenueSettings() as {courtCount:number;opensAt:string;closesAt:string}|null;
+  const courtCount=venue?.courtCount??1;
+  const opening=minutes(venue?.opensAt??'17:00');
+  const closing=minutes(venue?.closesAt??'22:00');
+  const manilaNow=new Date(Date.now()+8*60*60*1000);
+  const today=manilaNow.toISOString().slice(0,10);
+  const currentMinutes=manilaNow.getUTCHours()*60+manilaNow.getUTCMinutes();
+  const active=(await env.DB.prepare("SELECT court_number AS courtNumber,start_time AS startTime,duration_hours AS durationHours FROM bookings WHERE venue_id=? AND booking_date=? AND status IN ('confirmed','checked_in') AND court_number IS NOT NULL").bind(venueId,bookingDate).all<{courtNumber:number;startTime:string;durationHours:number}>()).results;
+  const starts=Array.from({length:Math.max(0,Math.floor((closing-opening-durationHours*60)/60)+1)},(_,index)=>opening+index*60);
+  return starts.map(start=>{
+    const end=start+durationHours*60;
+    const isPast=bookingDate===today&&start<currentMinutes;
+    const hasFreeCourt=!isPast&&Array.from({length:courtCount},(_,index)=>index+1).some(courtNumber=>
+      !active.some(row=>row.courtNumber===courtNumber&&start<minutes(row.startTime)+row.durationHours*60&&end>minutes(row.startTime))
+    );
+    return {startTime:`${String(Math.floor(start/60)).padStart(2,'0')}:${String(start%60).padStart(2,'0')}`,available:hasFreeCourt};
+  });
+}
+
 function minutes(time:string) { const [hour,minute] = time.split(':').map(Number); return hour*60+minute; }
