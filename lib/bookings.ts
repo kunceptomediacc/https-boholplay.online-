@@ -42,6 +42,30 @@ export async function listPlayerBookings(playerId:string) {
   return (await env.DB.prepare('SELECT id,booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,total_centavos AS totalCentavos,court_number AS courtNumber,status,created_at AS createdAt FROM bookings WHERE venue_id=? AND player_id=? ORDER BY booking_date DESC,start_time DESC').bind(venueId,playerId).all()).results;
 }
 
+export async function getPlayerBooking(id:string,playerId:string) {
+  await ensureDatabase();
+  return env.DB.prepare("SELECT id,booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,court_number AS courtNumber,status FROM bookings WHERE id=? AND venue_id=? AND player_id=?").bind(id,venueId,playerId).first<{id:string;bookingDate:string;startTime:string;durationHours:number;courtNumber:number|null;status:string}>();
+}
+
+export async function getBookingForCheckIn(id:string) {
+  await ensureDatabase();
+  return env.DB.prepare("SELECT id,player_email AS playerEmail,booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,court_number AS courtNumber,status FROM bookings WHERE id=? AND venue_id=?").bind(id,venueId).first<{id:string;playerEmail:string;bookingDate:string;startTime:string;durationHours:number;courtNumber:number|null;status:string}>();
+}
+
+export async function createQrToken(id:string) { return signQr(id); }
+export async function verifyQrToken(id:string,token:string) {
+  const expected=await signQr(id);
+  if(expected.length!==token.length)return false;
+  let difference=0;for(let i=0;i<expected.length;i++)difference|=expected.charCodeAt(i)^token.charCodeAt(i);
+  return difference===0;
+}
+
+async function signQr(id:string) {
+  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(env.SESSION_SECRET),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+  const bytes=new Uint8Array(await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(`boholplay-check-in:${id}`)));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+
 export async function cancelBooking(id:string,playerId:string) {
   await ensureDatabase();
   const booking=await env.DB.prepare("SELECT booking_date AS bookingDate,start_time AS startTime,status FROM bookings WHERE id=? AND venue_id=? AND player_id=?").bind(id,venueId,playerId).first<{bookingDate:string;startTime:string;status:string}>();
