@@ -16,7 +16,8 @@ export async function ensureDatabase() {
   if (!columns.results.some(c => c.name === 'total_centavos')) await db.prepare('ALTER TABLE bookings ADD COLUMN total_centavos INTEGER NOT NULL DEFAULT 25000').run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_venue_slot').run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_confirmed_court_slot').run();
-  await db.prepare("CREATE INDEX IF NOT EXISTS idx_bookings_confirmed_schedule ON bookings (venue_id, booking_date, court_number, start_time) WHERE status='confirmed' AND court_number IS NOT NULL").run();
+  await db.prepare('DROP INDEX IF EXISTS idx_bookings_confirmed_schedule').run();
+  await db.prepare("CREATE INDEX IF NOT EXISTS idx_bookings_active_schedule ON bookings (venue_id, booking_date, court_number, start_time) WHERE status IN ('confirmed','checked_in') AND court_number IS NOT NULL").run();
   await db.prepare('INSERT OR IGNORE INTO venues (id,name,area,price_centavos,opens_at,closes_at,court_count) VALUES (?,?,?,?,?,?,?)').bind(venueId,'Tagbilaran Pickleball Court','Poblacion, Tagbilaran City',25000,'17:00','22:00',1).run();
 }
 
@@ -53,10 +54,25 @@ export async function cancelBooking(id:string,playerId:string) {
   return {id,status:'cancelled'};
 }
 
-export async function decideBooking(id:string,status:'confirmed'|'rejected') {
+export async function decideBooking(id:string,status:'confirmed'|'rejected'|'checked_in'|'completed'|'no_show') {
   await ensureDatabase();
   const now = new Date().toISOString();
   if (status === 'rejected') return {result:await env.DB.prepare("UPDATE bookings SET status='rejected',court_number=NULL,updated_at=? WHERE id=? AND venue_id=? AND status='pending'").bind(now,id,venueId).run(),courtNumber:null};
+  if (status === 'checked_in') {
+    const result=await env.DB.prepare("UPDATE bookings SET status='checked_in',updated_at=? WHERE id=? AND venue_id=? AND status='confirmed'").bind(now,id,venueId).run();
+    if(result.meta.changes!==1)throw new Error('Only confirmed bookings can be checked in.');
+    return {courtNumber:null};
+  }
+  if (status === 'completed') {
+    const result=await env.DB.prepare("UPDATE bookings SET status='completed',updated_at=? WHERE id=? AND venue_id=? AND status IN ('confirmed','checked_in')").bind(now,id,venueId).run();
+    if(result.meta.changes!==1)throw new Error('Only confirmed or checked-in bookings can be completed.');
+    return {courtNumber:null};
+  }
+  if (status === 'no_show') {
+    const result=await env.DB.prepare("UPDATE bookings SET status='no_show',updated_at=? WHERE id=? AND venue_id=? AND status='confirmed'").bind(now,id,venueId).run();
+    if(result.meta.changes!==1)throw new Error('Only confirmed bookings can be marked no-show.');
+    return {courtNumber:null};
+  }
   const booking = await env.DB.prepare("SELECT booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours FROM bookings WHERE id=? AND venue_id=? AND status='pending'").bind(id,venueId).first<{bookingDate:string;startTime:string;durationHours:number}>();
   if (!booking) throw new Error('Booking is no longer pending.');
   const venue = await getVenueSettings() as {courtCount:number}|null;
@@ -69,7 +85,7 @@ export async function decideBooking(id:string,status:'confirmed'|'rejected') {
       AND NOT EXISTS (
         SELECT 1 FROM bookings occupied
         WHERE occupied.venue_id=? AND occupied.booking_date=? AND occupied.court_number=?
-        AND occupied.status='confirmed'
+        AND occupied.status IN ('confirmed','checked_in')
         AND (CAST(substr(occupied.start_time,1,2) AS INTEGER)*60 + CAST(substr(occupied.start_time,4,2) AS INTEGER)) < ?
         AND (CAST(substr(occupied.start_time,1,2) AS INTEGER)*60 + CAST(substr(occupied.start_time,4,2) AS INTEGER) + occupied.duration_hours*60) > ?
       )`).bind(court,now,id,venueId,venueId,booking.bookingDate,court,end,start).run();
