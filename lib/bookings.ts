@@ -7,6 +7,7 @@ export async function ensureDatabase() {
   await db.batch([
     db.prepare('CREATE TABLE IF NOT EXISTS venues (id TEXT PRIMARY KEY, name TEXT NOT NULL, area TEXT NOT NULL, price_centavos INTEGER NOT NULL, opens_at TEXT NOT NULL, closes_at TEXT NOT NULL, court_count INTEGER NOT NULL DEFAULT 1)'),
     db.prepare("CREATE TABLE IF NOT EXISTS bookings (id TEXT PRIMARY KEY, venue_id TEXT NOT NULL, player_id TEXT NOT NULL, player_email TEXT NOT NULL, booking_date TEXT NOT NULL, start_time TEXT NOT NULL, duration_hours INTEGER NOT NULL DEFAULT 1, total_centavos INTEGER NOT NULL DEFAULT 25000, court_number INTEGER, status TEXT NOT NULL DEFAULT 'pending', payment_method TEXT NOT NULL DEFAULT 'pay_at_court', created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"),
+    db.prepare('CREATE TABLE IF NOT EXISTS customers (user_id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, full_name TEXT NOT NULL, mobile TEXT NOT NULL, area TEXT NOT NULL, terms_accepted_at TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)'),
   ]);
   const venueColumns = await db.prepare("PRAGMA table_info('venues')").all<{name:string}>();
   if (!venueColumns.results.some(c => c.name === 'court_count')) await db.prepare('ALTER TABLE venues ADD COLUMN court_count INTEGER NOT NULL DEFAULT 1').run();
@@ -23,6 +24,12 @@ export async function ensureDatabase() {
   await db.prepare('INSERT OR IGNORE INTO venues (id,name,area,price_centavos,opens_at,closes_at,court_count) VALUES (?,?,?,?,?,?,?)').bind(venueId,'Tagbilaran Pickleball Court','Poblacion, Tagbilaran City',25000,'17:00','22:00',1).run();
 }
 
+export async function saveCustomerProfile(input:{userId:string;email:string;fullName:string;mobile:string;area:string}) {
+  await ensureDatabase();
+  const now=new Date().toISOString();
+  await env.DB.prepare('INSERT INTO customers (user_id,email,full_name,mobile,area,terms_accepted_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET email=excluded.email,full_name=excluded.full_name,mobile=excluded.mobile,area=excluded.area,updated_at=excluded.updated_at').bind(input.userId,input.email,input.fullName,input.mobile,input.area,now,now,now).run();
+}
+
 export async function createBooking(input:{playerId:string;playerEmail:string;bookingDate:string;startTime:string;durationHours:number}) {
   await ensureDatabase();
   const venue = await getVenueSettings() as {priceCentavos:number}|null;
@@ -36,7 +43,7 @@ export async function createBooking(input:{playerId:string;playerEmail:string;bo
 
 export async function listBookings() {
   await ensureDatabase();
-  return (await env.DB.prepare('SELECT id,player_name AS playerName,player_email AS playerEmail,booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,total_centavos AS totalCentavos,court_number AS courtNumber,status,payment_status AS paymentStatus,created_at AS createdAt FROM bookings WHERE venue_id=? ORDER BY booking_date,start_time,court_number').bind(venueId).all()).results;
+  return (await env.DB.prepare('SELECT b.id,COALESCE(b.player_name,c.full_name) AS playerName,b.player_email AS playerEmail,b.booking_date AS bookingDate,b.start_time AS startTime,b.duration_hours AS durationHours,b.total_centavos AS totalCentavos,b.court_number AS courtNumber,b.status,b.payment_status AS paymentStatus,b.created_at AS createdAt FROM bookings b LEFT JOIN customers c ON c.user_id=b.player_id WHERE b.venue_id=? ORDER BY b.booking_date,b.start_time,b.court_number').bind(venueId).all()).results;
 }
 
 export async function listPlayerBookings(playerId:string) {

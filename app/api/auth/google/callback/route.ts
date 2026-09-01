@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { createSession, SESSION_COOKIE } from '@/app/chatgpt-auth';
+import { saveCustomerProfile } from '@/lib/bookings';
 
 type TokenInfo = { aud?: string; sub?: string; email?: string; email_verified?: string; name?: string };
 export async function GET(request: Request) {
@@ -26,10 +27,14 @@ export async function GET(request: Request) {
   const info = await infoResponse.json() as TokenInfo;
   if (!infoResponse.ok || info.aud !== env.GOOGLE_CLIENT_ID || info.email_verified !== 'true' || !info.sub || !info.email) return Response.json({ error: 'Google identity verification failed.' }, { status: 401 });
   const session = await createSession({ userId: `google:${info.sub}`, email: info.email.toLowerCase(), fullName: info.name ?? null, displayName: info.name ?? info.email });
+  const registration=readRegistration(readCookie(request.headers.get('cookie'),'boholplay_registration'));
+  if(registration)await saveCustomerProfile({userId:`google:${info.sub}`,email:info.email.toLowerCase(),...registration});
   const response = new Response(null, { status: 302, headers: { Location: new URL(safeReturnTo(returnTo), url.origin).toString() } });
   response.headers.append('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(session)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=604800`);
   response.headers.append('Set-Cookie', 'boholplay_oauth=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
+  response.headers.append('Set-Cookie', 'boholplay_registration=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0');
   return response;
 }
 function readCookie(header: string | null, name: string) { const item = header?.split(';').map(v => v.trim()).find(v => v.startsWith(`${name}=`)); return item ? decodeURIComponent(item.slice(name.length + 1)) : null; }
 function safeReturnTo(value: string) { return value.startsWith('/') && !value.startsWith('//') ? value : '/'; }
+function readRegistration(value:string|null){if(!value)return null;try{const parsed=JSON.parse(decodeURIComponent(atob(value.replace(/-/g,'+').replace(/_/g,'/')))) as {fullName?:string;mobile?:string;area?:string};return parsed.fullName&&parsed.mobile&&parsed.area?{fullName:parsed.fullName,mobile:parsed.mobile,area:parsed.area}:null}catch{return null}}
