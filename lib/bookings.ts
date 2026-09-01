@@ -15,6 +15,7 @@ export async function ensureDatabase() {
   if (!columns.results.some(c => c.name === 'duration_hours')) await db.prepare('ALTER TABLE bookings ADD COLUMN duration_hours INTEGER NOT NULL DEFAULT 1').run();
   if (!columns.results.some(c => c.name === 'total_centavos')) await db.prepare('ALTER TABLE bookings ADD COLUMN total_centavos INTEGER NOT NULL DEFAULT 25000').run();
   if (!columns.results.some(c => c.name === 'payment_status')) await db.prepare("ALTER TABLE bookings ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid'").run();
+  if (!columns.results.some(c => c.name === 'player_name')) await db.prepare('ALTER TABLE bookings ADD COLUMN player_name TEXT').run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_venue_slot').run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_confirmed_court_slot').run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_confirmed_schedule').run();
@@ -35,7 +36,7 @@ export async function createBooking(input:{playerId:string;playerEmail:string;bo
 
 export async function listBookings() {
   await ensureDatabase();
-  return (await env.DB.prepare('SELECT id,player_email AS playerEmail,booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,total_centavos AS totalCentavos,court_number AS courtNumber,status,payment_status AS paymentStatus,created_at AS createdAt FROM bookings WHERE venue_id=? ORDER BY booking_date,start_time,court_number').bind(venueId).all()).results;
+  return (await env.DB.prepare('SELECT id,player_name AS playerName,player_email AS playerEmail,booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,total_centavos AS totalCentavos,court_number AS courtNumber,status,payment_status AS paymentStatus,created_at AS createdAt FROM bookings WHERE venue_id=? ORDER BY booking_date,start_time,court_number').bind(venueId).all()).results;
 }
 
 export async function listPlayerBookings(playerId:string) {
@@ -156,6 +157,24 @@ export async function updatePaymentStatus(id:string,paymentStatus:'paid'|'unpaid
   const result=await env.DB.prepare("UPDATE bookings SET payment_status=?,updated_at=? WHERE id=? AND venue_id=? AND status IN ('confirmed','checked_in','completed')").bind(paymentStatus,new Date().toISOString(),id,venueId).run();
   if(result.meta.changes!==1)throw new Error('Payment can only be updated for an approved booking.');
   return {id,paymentStatus};
+}
+
+export async function createWalkIn(input:{playerName:string;courtNumber:number;startTime:string;durationHours:number;paymentStatus:'paid'|'unpaid'}) {
+  await ensureDatabase();
+  const venue=await getVenueSettings() as {courtCount:number;opensAt:string;closesAt:string;priceCentavos:number}|null;
+  const start=minutes(input.startTime),end=start+input.durationHours*60;
+  if(!venue||input.courtNumber<1||input.courtNumber>venue.courtCount)throw new Error('Select a valid court.');
+  if(start<minutes(venue.opensAt)||end>minutes(venue.closesAt))throw new Error('Walk-in time must be within venue hours.');
+  const manilaNow=new Date(Date.now()+8*60*60*1000),currentMinutes=manilaNow.getUTCHours()*60+manilaNow.getUTCMinutes();
+  if(end<=currentMinutes)throw new Error('That walk-in time has already ended.');
+  const bookingDate=manilaNow.toISOString().slice(0,10);
+  const now=new Date().toISOString(),id=`WI-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
+  const result=await env.DB.prepare(`INSERT INTO bookings (id,venue_id,player_id,player_name,player_email,booking_date,start_time,duration_hours,total_centavos,court_number,status,payment_method,payment_status,created_at,updated_at)
+    SELECT ?,?,?,?,?,?,?,?,?,?,'confirmed','pay_at_court',?,?,?
+    WHERE NOT EXISTS (SELECT 1 FROM bookings occupied WHERE occupied.venue_id=? AND occupied.booking_date=? AND occupied.court_number=? AND occupied.status IN ('confirmed','checked_in') AND (CAST(substr(occupied.start_time,1,2) AS INTEGER)*60 + CAST(substr(occupied.start_time,4,2) AS INTEGER)) < ? AND (CAST(substr(occupied.start_time,1,2) AS INTEGER)*60 + CAST(substr(occupied.start_time,4,2) AS INTEGER) + occupied.duration_hours*60) > ?)`)
+    .bind(id,venueId,`walkin:${crypto.randomUUID()}`,input.playerName,'Walk-in customer',bookingDate,input.startTime,input.durationHours,venue.priceCentavos*input.durationHours,input.courtNumber,input.paymentStatus,now,now,venueId,bookingDate,input.courtNumber,end,start).run();
+  if(result.meta.changes!==1)throw new Error(`Court ${input.courtNumber} is already booked during this time.`);
+  return {id,status:'confirmed',courtNumber:input.courtNumber};
 }
 
 export async function getScheduleAvailability(bookingDate:string,durationHours:number) {
