@@ -1,0 +1,13 @@
+import { integer, sqliteTable, text, uniqueIndex } from 'drizzle-orm/sqlite-core';
+
+export const venues = sqliteTable('venues', {
+  id: text('id').primaryKey(), name: text('name').notNull(), area: text('area').notNull(),
+  priceCentavos: integer('price_centavos').notNull(), opensAt: text('opens_at').notNull(), closesAt: text('closes_at').notNull(),
+});
+
+export const bookings = sqliteTable('bookings', {
+  id: text('id').primaryKey(), venueId: text('venue_id').notNull(), playerId: text('player_id').notNull(),
+  playerEmail: text('player_email').notNull(), bookingDate: text('booking_date').notNull(), startTime: text('start_time').notNull(),
+  status: text('status').notNull().default('pending'), paymentMethod: text('payment_method').notNull().default('pay_at_court'),
+  createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull(),
+}, (table) => [uniqueIndex('idx_bookings_venue_slot').on(table.venueId, table.bookingDate, table.startTime)]);
