@@ -9,6 +9,7 @@ export const venues = sqliteTable('venues', {
 export const bookings = sqliteTable('bookings', {
   id: text('id').primaryKey(), venueId: text('venue_id').notNull(), playerId: text('player_id').notNull(),
   playerEmail: text('player_email').notNull(), bookingDate: text('booking_date').notNull(), startTime: text('start_time').notNull(),
+  courtNumber: integer('court_number'),
   status: text('status').notNull().default('pending'), paymentMethod: text('payment_method').notNull().default('pay_at_court'),
   createdAt: text('created_at').notNull(), updatedAt: text('updated_at').notNull(),
 }, (table) => [uniqueIndex('idx_bookings_venue_slot').on(table.venueId, table.bookingDate, table.startTime)]);
