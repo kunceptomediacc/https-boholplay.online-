@@ -123,6 +123,20 @@ export async function getVenueSettings() {
   return env.DB.prepare('SELECT id,name,area,price_centavos AS priceCentavos,opens_at AS opensAt,closes_at AS closesAt,court_count AS courtCount FROM venues WHERE id=?').bind(venueId).first();
 }
 
+export async function getCourtOverview(bookingDate:string) {
+  const venue=await getVenueSettings() as {courtCount:number;opensAt:string;closesAt:string}|null;
+  const courtCount=venue?.courtCount??1;
+  const opening=Number((venue?.opensAt??'17:00').slice(0,2));
+  const closing=Number((venue?.closesAt??'22:00').slice(0,2));
+  const active=(await env.DB.prepare("SELECT court_number AS courtNumber,start_time AS startTime,duration_hours AS durationHours FROM bookings WHERE venue_id=? AND booking_date=? AND status IN ('confirmed','checked_in') AND court_number IS NOT NULL").bind(venueId,bookingDate).all<{courtNumber:number;startTime:string;durationHours:number}>()).results;
+  return Array.from({length:courtCount},(_,index)=>{
+    const courtNumber=index+1;
+    const bookings=active.filter(row=>row.courtNumber===courtNumber);
+    const availableSlots=Array.from({length:Math.max(0,closing-opening)},(_,slot)=>opening+slot).filter(hour=>!bookings.some(row=>{const start=Number(row.startTime.slice(0,2));return hour<start+row.durationHours&&hour+1>start}));
+    return {courtNumber,available:availableSlots.length>0,nextAvailable:availableSlots[0]?`${String(availableSlots[0]).padStart(2,'0')}:00`:null};
+  });
+}
+
 export async function updateCourtCount(courtCount:number) {
   await ensureDatabase();
   const highest = await env.DB.prepare("SELECT MAX(court_number) AS highest FROM bookings WHERE venue_id=? AND status='confirmed'").bind(venueId).first<{highest:number|null}>();
