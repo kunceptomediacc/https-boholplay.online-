@@ -7,6 +7,6 @@ export async function GET(request:Request){
   const date=url.searchParams.get('date')??today;
   const duration=Number(url.searchParams.get('duration')??1);
   if(!/^\d{4}-\d{2}-\d{2}$/.test(date)||date<today||date>maxDate||![1,2,3].includes(duration)) return Response.json({error:'Invalid date or duration.'},{status:400});
-  const [courts,slots,venue]=await Promise.all([getCourtOverview(date),getScheduleAvailability(date,duration),getVenueSettings()]);
+  const [courts,slots,venue]=await Promise.all([getCourtOverview(date,duration),getScheduleAvailability(date,duration),getVenueSettings()]);
   return Response.json({date,courts,slots,venue},{headers:{'cache-control':'no-store'}});
 }

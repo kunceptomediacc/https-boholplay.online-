@@ -151,7 +151,7 @@ export async function getVenueSettings() {
   return env.DB.prepare('SELECT id,name,area,price_centavos AS priceCentavos,opens_at AS opensAt,closes_at AS closesAt,court_count AS courtCount FROM venues WHERE id=?').bind(venueId).first();
 }
 
-export async function getCourtOverview(bookingDate:string) {
+export async function getCourtOverview(bookingDate:string,durationHours=1) {
   const venue=await getVenueSettings() as {courtCount:number;opensAt:string;closesAt:string}|null;
   const courtCount=venue?.courtCount??1;
   const opening=Number((venue?.opensAt??'17:00').slice(0,2));
@@ -165,9 +165,9 @@ export async function getCourtOverview(bookingDate:string) {
     const courtNumber=index+1;
     const bookings=active.filter(row=>row.courtNumber===courtNumber);
     const futureHours=Array.from({length:Math.max(0,closing-opening)},(_,slot)=>opening+slot).filter(hour=>bookingDate!==today||hour*60>=currentMinutes);
-    const availableSlots=futureHours.filter(hour=>!bookings.some(row=>{const start=Number(row.startTime.slice(0,2));return hour<start+row.durationHours&&hour+1>start}));
+    const availableSlots=futureHours.filter(hour=>hour+durationHours<=closing&&!bookings.some(row=>{const start=Number(row.startTime.slice(0,2));return hour<start+row.durationHours&&hour+durationHours>start}));
     const status=isClosed||futureHours.length===0?'closed':availableSlots.length>0?'available':'fully_booked';
-    return {courtNumber,status,nextAvailable:status==='available'&&availableSlots[0]?`${String(availableSlots[0]).padStart(2,'0')}:00`:null};
+    return {courtNumber,status,nextAvailable:status==='available'&&availableSlots[0]?`${String(availableSlots[0]).padStart(2,'0')}:00`:null,availableSlots:availableSlots.map(hour=>`${String(hour).padStart(2,'0')}:00`)};
   });
 }
 
