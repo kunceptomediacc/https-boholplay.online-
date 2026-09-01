@@ -14,6 +14,7 @@ export async function ensureDatabase() {
   if (!columns.results.some(c => c.name === 'court_number')) await db.prepare('ALTER TABLE bookings ADD COLUMN court_number INTEGER').run();
   if (!columns.results.some(c => c.name === 'duration_hours')) await db.prepare('ALTER TABLE bookings ADD COLUMN duration_hours INTEGER NOT NULL DEFAULT 1').run();
   if (!columns.results.some(c => c.name === 'total_centavos')) await db.prepare('ALTER TABLE bookings ADD COLUMN total_centavos INTEGER NOT NULL DEFAULT 25000').run();
+  if (!columns.results.some(c => c.name === 'payment_status')) await db.prepare("ALTER TABLE bookings ADD COLUMN payment_status TEXT NOT NULL DEFAULT 'unpaid'").run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_venue_slot').run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_confirmed_court_slot').run();
   await db.prepare('DROP INDEX IF EXISTS idx_bookings_confirmed_schedule').run();
@@ -34,7 +35,7 @@ export async function createBooking(input:{playerId:string;playerEmail:string;bo
 
 export async function listBookings() {
   await ensureDatabase();
-  return (await env.DB.prepare('SELECT id,player_email AS playerEmail,booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,total_centavos AS totalCentavos,court_number AS courtNumber,status,created_at AS createdAt FROM bookings WHERE venue_id=? ORDER BY booking_date,start_time,court_number').bind(venueId).all()).results;
+  return (await env.DB.prepare('SELECT id,player_email AS playerEmail,booking_date AS bookingDate,start_time AS startTime,duration_hours AS durationHours,total_centavos AS totalCentavos,court_number AS courtNumber,status,payment_status AS paymentStatus,created_at AS createdAt FROM bookings WHERE venue_id=? ORDER BY booking_date,start_time,court_number').bind(venueId).all()).results;
 }
 
 export async function listPlayerBookings(playerId:string) {
@@ -148,6 +149,13 @@ export async function updateCourtCount(courtCount:number) {
   const highest = await env.DB.prepare("SELECT MAX(court_number) AS highest FROM bookings WHERE venue_id=? AND status='confirmed'").bind(venueId).first<{highest:number|null}>();
   if ((highest?.highest ?? 0) > courtCount) throw new Error(`Court ${highest!.highest} still has a confirmed booking.`);
   return env.DB.prepare('UPDATE venues SET court_count=? WHERE id=?').bind(courtCount,venueId).run();
+}
+
+export async function updatePaymentStatus(id:string,paymentStatus:'paid'|'unpaid') {
+  await ensureDatabase();
+  const result=await env.DB.prepare("UPDATE bookings SET payment_status=?,updated_at=? WHERE id=? AND venue_id=? AND status IN ('confirmed','checked_in','completed')").bind(paymentStatus,new Date().toISOString(),id,venueId).run();
+  if(result.meta.changes!==1)throw new Error('Payment can only be updated for an approved booking.');
+  return {id,paymentStatus};
 }
 
 export async function getScheduleAvailability(bookingDate:string,durationHours:number) {
