@@ -179,15 +179,15 @@ export async function updatePaymentStatus(id:string,paymentStatus:'paid'|'unpaid
   return {id,paymentStatus};
 }
 
-export async function createWalkIn(input:{playerName:string;courtNumber:number;startTime:string;durationHours:number;paymentStatus:'paid'|'unpaid'}) {
+export async function createWalkIn(input:{playerName:string;bookingDate:string;courtNumber:number;startTime:string;durationHours:number;paymentStatus:'paid'|'unpaid'}) {
   await ensureDatabase();
   const venue=await getVenueSettings() as {courtCount:number;opensAt:string;closesAt:string;priceCentavos:number}|null;
   const start=minutes(input.startTime),end=start+input.durationHours*60;
   if(!venue||input.courtNumber<1||input.courtNumber>venue.courtCount)throw new Error('Select a valid court.');
   if(start<minutes(venue.opensAt)||end>minutes(venue.closesAt))throw new Error('Walk-in time must be within venue hours.');
   const manilaNow=new Date(Date.now()+8*60*60*1000),currentMinutes=manilaNow.getUTCHours()*60+manilaNow.getUTCMinutes();
-  if(end<=currentMinutes)throw new Error('That walk-in time has already ended.');
-  const bookingDate=manilaNow.toISOString().slice(0,10);
+  const today=manilaNow.toISOString().slice(0,10),bookingDate=input.bookingDate;
+  if(bookingDate<today||(bookingDate===today&&end<=currentMinutes))throw new Error('That walk-in schedule has already ended.');
   const now=new Date().toISOString(),id=`WI-${crypto.randomUUID().slice(0,8).toUpperCase()}`;
   const result=await env.DB.prepare(`INSERT INTO bookings (id,venue_id,player_id,player_name,player_email,booking_date,start_time,duration_hours,total_centavos,court_number,status,payment_method,payment_status,created_at,updated_at)
     SELECT ?,?,?,?,?,?,?,?,?,?,'confirmed','pay_at_court',?,?,?
