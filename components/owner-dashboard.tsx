@@ -1,6 +1,18 @@
 'use client';
 import { useCallback, useEffect, useState } from 'react';
-import { CalendarClock, CircleDollarSign, LogOut, MapPin } from 'lucide-react';
+import {
+  Bell,
+  CalendarClock,
+  CheckCircle2,
+  CircleDollarSign,
+  LogIn,
+  LogOut,
+  MapPin,
+  MessageCircle,
+  Phone,
+  Plus,
+  UserX,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
@@ -17,6 +29,7 @@ type Booking = {
   preferredCourtNumber: number | null;
   status: string;
   paymentStatus: 'paid' | 'unpaid';
+  paymentMethod: string;
   createdAt: string;
 };
 type BookingMessage = {
@@ -27,6 +40,27 @@ type BookingMessage = {
   category?: 'day_before' | 'two_hours' | null;
   createdAt: string;
   playerName: string;
+};
+type Trainer = {
+  id: string;
+  name: string;
+  mobile: string;
+  availableDates: string[];
+  startTime: string;
+  endTime: string;
+};
+type Promotion = {
+  id: string;
+  name: string;
+  description: string;
+  percentage: number;
+  usageLimit: number;
+  usedCount: number;
+  expiryDate: string;
+  code: string;
+  oncePerCustomer: boolean;
+  onlineOnly: boolean;
+  audience: 'new_registration' | 'all_users';
 };
 const money = new Intl.NumberFormat('en-PH', {
   style: 'currency',
@@ -68,6 +102,14 @@ const startMinutes = (b: Booking) =>
 function endTime(b: Booking) {
   return `${String(Math.floor((startMinutes(b) + b.durationHours * 60) / 60)).padStart(2, '0')}:00`;
 }
+function timeLabel(value: string) {
+  const hour = Number(value.slice(0, 2)),
+    minute = value.slice(3, 5) || '00';
+  return `${hour % 12 || 12}:${minute} ${hour % 24 >= 12 ? 'PM' : 'AM'}`;
+}
+function bookingTimeRange(b: Booking) {
+  return `${timeLabel(b.startTime)}–${timeLabel(endTime(b))}`;
+}
 function formatMinutes(value: number) {
   const hours = Math.floor(value / 60),
     minutes = value % 60;
@@ -81,9 +123,7 @@ function countdown(b: Booking, now: number) {
   return 'Booking time ended';
 }
 function hourLabel(hour: number) {
-  const start = hour > 12 ? hour - 12 : hour,
-    end = hour + 1 > 12 ? hour + 1 - 12 : hour + 1;
-  return `${start}:00–${end}:00 PM`;
+  return `${timeLabel(`${String(hour).padStart(2, '0')}:00`)}–${timeLabel(`${String(hour + 1).padStart(2, '0')}:00`)}`;
 }
 function shiftMonth(date: string, amount: number) {
   const [year, month] = date.split('-').map(Number);
@@ -94,18 +134,62 @@ function shiftMonth(date: string, amount: number) {
 const initialScheduleDate = () =>
   manilaMinutes() >= 22 * 60 ? todayManila(1) : todayManila();
 
-export function OwnerDashboard({ userEmail }: { userEmail: string }) {
+export function OwnerDashboard({
+  userEmail,
+  page = 'dashboard',
+}: {
+  userEmail: string;
+  page?: 'dashboard' | 'settings';
+}) {
   const [bookings, setBookings] = useState<Booking[]>([]),
     [courtCount, setCourtCount] = useState(1),
     [now, setNow] = useState(manilaMinutes()),
     [clock, setClock] = useState(Date.now());
   const [messages, setMessages] = useState<BookingMessage[]>([]);
+  const [trainers, setTrainers] = useState<Trainer[]>([]);
+  const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [tournaments, setTournaments] = useState<Record<string, any>[]>([]);
+  const [autoRefreshSeconds, setAutoRefreshSeconds] = useState(30);
+  const [promotionDialog, setPromotionDialog] = useState(false);
+  const [promotionShare, setPromotionShare] = useState<{
+    promotion: Promotion;
+    draft: string;
+  } | null>(null);
+  const [promotionSaving, setPromotionSaving] = useState(false);
+  const [promotionForm, setPromotionForm] = useState({
+    id: '',
+    name: '',
+    description: '',
+    percentage: 10,
+    usageLimit: 10,
+    expiryDate: todayManila(30),
+    code: '',
+    oncePerCustomer: false,
+    onlineOnly: false,
+    audience: 'all_users' as 'new_registration' | 'all_users',
+  });
+  const [trainerDialog, setTrainerDialog] = useState(false);
+  const [trainerSaving, setTrainerSaving] = useState(false);
+  const [trainerDate, setTrainerDate] = useState(todayManila);
+  const [trainerForm, setTrainerForm] = useState({
+    name: '',
+    mobile: '',
+    availableDates: [] as string[],
+    startTime: '17:00',
+    endTime: '18:00',
+  });
   const [contactDialog, setContactDialog] = useState<{
       mode: 'remind' | 'call' | 'message';
       booking: Booking;
       body: string;
     } | null>(null),
     [sendingContact, setSendingContact] = useState(false);
+  const [paymentDialog, setPaymentDialog] = useState<{
+      booking: Booking;
+      targetStatus: 'paid' | 'unpaid';
+      method: 'online' | 'pay_at_court';
+    } | null>(null),
+    [savingPayment, setSavingPayment] = useState(false);
   const [saved, setSaved] = useState(false),
     [notice, setNotice] = useState(''),
     [loading, setLoading] = useState(true);
@@ -146,14 +230,35 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
     }),
     [addingWalkIn, setAddingWalkIn] = useState(false);
   const load = useCallback(async () => {
-    const [bookingResponse, messageResponse] = await Promise.all([
+    const [
+      bookingResponse,
+      messageResponse,
+      trainerResponse,
+      promotionResponse,
+      tournamentResponse,
+      generalSettingsResponse,
+    ] = await Promise.all([
       fetch('/api/owner/bookings', { cache: 'no-store' }),
       fetch('/api/messages', { cache: 'no-store' }),
+      fetch('/api/owner/trainers', { cache: 'no-store' }),
+      fetch('/api/owner/promotions', { cache: 'no-store' }),
+      fetch('/api/owner/tournaments', { cache: 'no-store' }),
+      fetch('/api/owner/general-settings', { cache: 'no-store' }),
     ]);
     const data = await bookingResponse.json(),
-      messageData = await messageResponse.json();
+      messageData = await messageResponse.json(),
+      trainerData = await trainerResponse.json(),
+      promotionData = await promotionResponse.json(),
+      tournamentData = await tournamentResponse.json(),
+      generalSettingsData = await generalSettingsResponse.json();
     setBookings(data.bookings ?? []);
     setMessages(messageData.messages ?? []);
+    setTrainers(trainerData.trainers ?? []);
+    setPromotions(promotionData.promotions ?? []);
+    setTournaments(tournamentData.tournaments ?? []);
+    setAutoRefreshSeconds(
+      generalSettingsData.settings?.autoRefreshSeconds ?? 30,
+    );
     setCourtCount(data.venue?.courtCount ?? 1);
     if (data.venue) {
       setOperations({
@@ -166,16 +271,18 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
   }, []);
   useEffect(() => {
     load();
-    const refresh = setInterval(load, 30000);
+    const refresh = autoRefreshSeconds
+      ? setInterval(load, autoRefreshSeconds * 1000)
+      : null;
     const clockTimer = setInterval(() => {
       setNow(manilaMinutes());
       setClock(Date.now());
     }, 1000);
     return () => {
-      clearInterval(refresh);
+      if (refresh) clearInterval(refresh);
       clearInterval(clockTimer);
     };
-  }, [load]);
+  }, [load, autoRefreshSeconds]);
   async function decide(
     id: string,
     status: 'confirmed' | 'rejected' | 'checked_in' | 'completed' | 'no_show',
@@ -201,19 +308,27 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
     setNotice(messages[status]);
     await load();
   }
-  async function changePayment(id: string, paymentStatus: 'paid' | 'unpaid') {
+  async function changePayment() {
+    if (!paymentDialog) return;
     setNotice('');
+    setSavingPayment(true);
     const response = await fetch('/api/owner/bookings', {
       method: 'PATCH',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id, paymentStatus }),
+      body: JSON.stringify({
+        id: paymentDialog.booking.id,
+        paymentStatus: paymentDialog.targetStatus,
+        paymentMethod: paymentDialog.method,
+      }),
     });
     const data = await response.json();
+    setSavingPayment(false);
     setNotice(
       response.ok
-        ? `Payment marked ${paymentStatus}.`
+        ? `Payment marked ${paymentDialog.targetStatus}.`
         : (data.error ?? 'Unable to update payment.'),
     );
+    if (response.ok) setPaymentDialog(null);
     await load();
   }
   async function saveCourtCount() {
@@ -231,6 +346,89 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
     }
     setSaved(true);
     setTimeout(() => setSaved(false), 2200);
+  }
+  async function saveTrainer() {
+    setTrainerSaving(true);
+    setNotice('');
+    const response = await fetch('/api/owner/trainers', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(trainerForm),
+    });
+    const data = await response.json();
+    setTrainerSaving(false);
+    if (!response.ok) {
+      setNotice(data.error ?? 'Unable to save trainer.');
+      return;
+    }
+    setTrainerDialog(false);
+    setTrainerForm({
+      name: '',
+      mobile: '',
+      availableDates: [],
+      startTime: '17:00',
+      endTime: '18:00',
+    });
+    setNotice('Trainer availability saved.');
+    await load();
+  }
+  function openPromotion(promotion?: Promotion) {
+    setPromotionForm(
+      promotion
+        ? { ...promotion }
+        : {
+            id: '',
+            name: '',
+            description: '',
+            percentage: 10,
+            usageLimit: 10,
+            expiryDate: todayManila(30),
+            code: '',
+            oncePerCustomer: false,
+            onlineOnly: false,
+            audience: 'all_users',
+          },
+    );
+    setPromotionDialog(true);
+  }
+  function openPromotionShare(promotion: Promotion) {
+    setPromotionShare({
+      promotion,
+      draft: `${promotion.name} at Tagbilaran Pickleball Court! Get ${promotion.percentage}% off using code ${promotion.code}. Available until ${promotion.expiryDate}, limited to ${promotion.usageLimit} players. Book now at ${window.location.origin}`,
+    });
+  }
+  async function savePromotion() {
+    setPromotionSaving(true);
+    setNotice('');
+    const response = await fetch('/api/owner/promotions', {
+      method: promotionForm.id ? 'PUT' : 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(promotionForm),
+    });
+    const data = await response.json();
+    setPromotionSaving(false);
+    if (!response.ok) {
+      setNotice(data.error ?? 'Unable to save promotion.');
+      return;
+    }
+    setPromotionDialog(false);
+    setNotice(promotionForm.id ? 'Promotion updated.' : 'Promotion created.');
+    await load();
+  }
+  async function removePromotion(id: string) {
+    if (!window.confirm('Remove this promotion?')) return;
+    const response = await fetch('/api/owner/promotions', {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    const data = await response.json();
+    setNotice(
+      response.ok
+        ? 'Promotion removed.'
+        : (data.error ?? 'Unable to remove promotion.'),
+    );
+    await load();
   }
   async function saveOperations() {
     setSaved(false);
@@ -329,9 +527,9 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
   function openContact(booking: Booking, mode: 'remind' | 'call' | 'message') {
     const body =
       mode === 'remind'
-        ? `Reminder: Your Court ${booking.courtNumber} booking is on ${booking.bookingDate} at ${booking.startTime}. Please arrive before your schedule.`
+        ? `Reminder: Your Court ${booking.courtNumber} booking is on ${booking.bookingDate} at ${timeLabel(booking.startTime)}. Please arrive before your schedule.`
         : mode === 'message'
-          ? `Follow-up: Your game on Court ${booking.courtNumber} starts in 30 minutes at ${booking.startTime}. Please let us know if you are on the way.`
+          ? `Follow-up: Your game on Court ${booking.courtNumber} starts in 30 minutes at ${timeLabel(booking.startTime)}. Please let us know if you are on the way.`
           : '';
     setContactDialog({ mode, booking, body });
   }
@@ -360,7 +558,13 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
           : 'Message sent to customer inbox.'
         : (data.error ?? 'Unable to send message.'),
     );
-    if (response.ok) setContactDialog(null);
+    if (response.ok) {
+      if (contactDialog.mode === 'message') {
+        setContactDialog({ ...contactDialog, body: '' });
+      } else {
+        setContactDialog(null);
+      }
+    }
     await load();
   }
   const active = bookings.filter((b) =>
@@ -371,6 +575,23 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
   const openingMinutes = Number(operations.opensAt.slice(0, 2)) * 60,
     closingMinutes = Number(operations.closesAt.slice(0, 2)) * 60;
   const venueClosed = now < openingMinutes || now >= closingMinutes;
+  const manilaClock = new Date(clock + 8 * 60 * 60 * 1000),
+    currentSeconds =
+      manilaClock.getUTCHours() * 3600 +
+      manilaClock.getUTCMinutes() * 60 +
+      manilaClock.getUTCSeconds(),
+    openingSeconds = openingMinutes * 60,
+    closingSeconds = closingMinutes * 60,
+    secondsToStatusChange =
+      currentSeconds < openingSeconds
+        ? openingSeconds - currentSeconds
+        : currentSeconds < closingSeconds
+          ? closingSeconds - currentSeconds
+          : 24 * 3600 - currentSeconds + openingSeconds,
+    countdownHours = Math.floor(secondsToStatusChange / 3600),
+    countdownMinutes = Math.floor((secondsToStatusChange % 3600) / 60),
+    countdownSeconds = secondsToStatusChange % 60,
+    venueCountdown = `${countdownHours > 0 ? `${countdownHours}h ` : ''}${String(countdownMinutes).padStart(2, '0')}m ${String(countdownSeconds).padStart(2, '0')}s`;
   const displayedScheduleDate = scheduleDateLabel.format(
     new Date(`${scheduleDate}T12:00:00+08:00`),
   );
@@ -378,7 +599,9 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
     (b) =>
       b.bookingDate === scheduleDate &&
       b.courtNumber &&
-      ['confirmed', 'checked_in', 'completed'].includes(b.status),
+      ['confirmed', 'checked_in', 'completed', 'cancelled', 'no_show'].includes(
+        b.status,
+      ),
   );
   const scheduleHours = Array.from(
     { length: Math.max(0, (closingMinutes - openingMinutes) / 60) },
@@ -418,13 +641,50 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
       (b) =>
         b.bookingDate === queueDate &&
         b.playerEmail !== 'Venue maintenance' &&
-        ['confirmed', 'checked_in'].includes(b.status),
+        ['confirmed', 'checked_in'].includes(b.status) &&
+        !(
+          queueDate < today ||
+          (queueDate === today && startMinutes(b) + b.durationHours * 60 <= now)
+        ),
     )
     .sort(
       (a, b) =>
         startMinutes(a) - startMinutes(b) ||
         (a.courtNumber ?? 99) - (b.courtNumber ?? 99),
     );
+  const completedQueue = bookings
+    .filter(
+      (b) =>
+        b.bookingDate === queueDate &&
+        b.playerEmail !== 'Venue maintenance' &&
+        Boolean(b.courtNumber) &&
+        (['completed', 'cancelled', 'no_show'].includes(b.status) ||
+          queueDate < today ||
+          (queueDate === today &&
+            startMinutes(b) + b.durationHours * 60 <= now)),
+    )
+    .sort((a, b) => startMinutes(b) - startMinutes(a));
+  const slotState = (booking: Booking, hour: number) => {
+    if (booking.status === 'cancelled') return 'cancelled';
+    if (booking.status === 'no_show') return 'cancelled';
+    const slotEnd = hour * 60 + 60;
+    if (
+      booking.bookingDate < today ||
+      (booking.bookingDate === today && slotEnd <= now) ||
+      booking.status === 'completed'
+    )
+      return 'finished';
+    const bookingEnd = startMinutes(booking) + booking.durationHours * 60;
+    if (
+      booking.bookingDate === today &&
+      booking.status === 'checked_in' &&
+      booking.paymentStatus === 'paid' &&
+      now >= startMinutes(booking) &&
+      now < bookingEnd
+    )
+      return 'playing';
+    return 'queued';
+  };
   const notificationStage = (bookingId: string) =>
     messages.some(
       (message) =>
@@ -474,21 +734,25 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
       )
       .sort((a, b) => startMinutes(a) - startMinutes(b))[0];
   return (
-    <main className="owner-shell">
+    <main className={`owner-shell owner-${page}-page`}>
       <aside className="owner-sidebar">
         <a className="wordmark light" href="/">
           Bohol<span>Play</span>
         </a>
         <p>Tagbilaran Pickleball Court</p>
         <nav>
-          <a className="active" href="#overview">
+          <a className={page === 'dashboard' ? 'active' : ''} href="/owner">
             Overview
           </a>
-          <a href="#venue-settings">Venue settings</a>
-          <a href="#schedule">Court schedule</a>
-          <a href="#queue">Playing queue</a>
+          <a
+            className={page === 'settings' ? 'active' : ''}
+            href="/owner/settings"
+          >
+            Venue settings
+          </a>
+          <a href="/owner/general-settings">General settings</a>
+          <a href="/owner/check-in">Scan QR code</a>
           <a href="/owner/tournaments">Tournament</a>
-          <a href="/owner/tournaments#brackets">↳ Brackets</a>
           <a href="/owner/finance" target="_blank" rel="noreferrer">
             Finance ↗
           </a>
@@ -500,13 +764,24 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
       <section className="owner-content">
         <header id="overview">
           <div>
-            <p className="eyebrow">Venue owner dashboard</p>
-            <h1>Today’s overview</h1>
+            <p className="eyebrow">
+              {page === 'settings'
+                ? 'Venue configuration'
+                : 'Venue owner dashboard'}
+            </p>
+            <h1>
+              {page === 'settings'
+                ? 'Settings & operations'
+                : 'Today’s overview'}
+            </h1>
             <time
               className="owner-live-time"
               dateTime={new Date(clock).toISOString()}
+              suppressHydrationWarning
             >
-              {dateTime.format(clock)} · Tagbilaran time
+              {page === 'settings'
+                ? 'Courts, hours, maintenance, bulk booking, and pricing'
+                : `${dateTime.format(clock)} · Tagbilaran time`}
             </time>
           </div>
           <span className="owner-email">{userEmail}</span>
@@ -537,22 +812,33 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
           <div className="owner-live-heading">
             <div>
               <p className="eyebrow">Live court status</p>
-              <h2>{venueClosed ? 'Next court schedule' : 'Today’s courts'}</h2>
+              <h2>{venueClosed ? 'Next court schedule' : 'Now Playing'}</h2>
               <time dateTime={liveDate}>{displayedLiveDate}</time>
             </div>
-            <span>
-              {now < openingMinutes
-                ? `Venue opens at ${operations.opensAt}`
-                : now >= closingMinutes
-                  ? `Today closed · Showing ${liveDate}`
-                  : `Open until ${operations.closesAt} · Updates automatically`}
-            </span>
+            <div className="venue-live-status" aria-live="polite">
+              <b className={venueClosed ? 'is-closed' : 'is-open'}>
+                {venueClosed ? 'Closed' : 'Open'}
+              </b>
+              <strong suppressHydrationWarning>
+                {venueClosed ? 'Opens in' : 'Closes in'} {venueCountdown}
+              </strong>
+              <span>
+                {venueClosed
+                  ? `Opens at ${timeLabel(operations.opensAt)}`
+                  : `Open until ${timeLabel(operations.closesAt)}`}
+              </span>
+            </div>
           </div>
           <div className="owner-live-grid">
             {courts.map((number) => {
               const booking = courtBooking(number);
               const playing =
-                !venueClosed && booking && now >= startMinutes(booking);
+                !venueClosed &&
+                booking &&
+                booking.status === 'checked_in' &&
+                booking.paymentStatus === 'paid' &&
+                now >= startMinutes(booking) &&
+                now < startMinutes(booking) + booking.durationHours * 60;
               return (
                 <article
                   className={booking ? 'occupied' : 'available'}
@@ -565,7 +851,7 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                       {booking
                         ? playing
                           ? 'Playing now'
-                          : 'Confirmed'
+                          : 'On queue'
                         : 'Available'}
                     </b>
                   </div>
@@ -575,8 +861,7 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                         {booking.playerName ?? booking.playerEmail}
                       </strong>
                       <span>
-                        {booking.startTime}–{endTime(booking)} ·{' '}
-                        {booking.durationHours}{' '}
+                        {bookingTimeRange(booking)} · {booking.durationHours}{' '}
                         {booking.durationHours === 1 ? 'hour' : 'hours'}
                       </span>
                       <em>
@@ -584,25 +869,27 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                           ? countdown(booking, now)
                           : 'Scheduled tomorrow'}
                       </em>
-                      <button
-                        className={`payment-chip ${booking.paymentStatus}`}
-                        onClick={() =>
-                          changePayment(
-                            booking.id,
-                            booking.paymentStatus === 'paid'
-                              ? 'unpaid'
-                              : 'paid',
-                          )
-                        }
-                      >
-                        {booking.paymentStatus === 'paid'
-                          ? 'Paid ✓'
-                          : 'Unpaid · Mark paid'}
-                      </button>
+                      {booking.paymentStatus === 'paid' ? (
+                        <span className="payment-chip paid">✓ PAID</span>
+                      ) : (
+                        <button
+                          className="payment-chip unpaid"
+                          onClick={() =>
+                            setPaymentDialog({
+                              booking,
+                              targetStatus: 'paid',
+                              method: 'pay_at_court',
+                            })
+                          }
+                        >
+                          UNPAID · Mark paid
+                        </button>
+                      )}
                     </div>
                   ) : (
                     <p>
-                      Open during {operations.opensAt}–{operations.closesAt}.
+                      Open during {timeLabel(operations.opensAt)}–
+                      {timeLabel(operations.closesAt)}.
                     </p>
                   )}
                 </article>
@@ -671,7 +958,7 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
               >
                 {['17:00', '18:00', '19:00', '20:00', '21:00'].map((time) => (
                   <option key={time} value={time}>
-                    {time}
+                    {timeLabel(time)}
                   </option>
                 ))}
               </select>
@@ -766,7 +1053,7 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                     >
                       {operationOptions.slice(0, -1).map((time) => (
                         <option key={time} value={time}>
-                          {time}
+                          {timeLabel(time)}
                         </option>
                       ))}
                     </select>
@@ -784,7 +1071,7 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                     >
                       {operationOptions.slice(1).map((time) => (
                         <option key={time} value={time}>
-                          {time}
+                          {timeLabel(time)}
                         </option>
                       ))}
                     </select>
@@ -830,7 +1117,7 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                       const time = `${String(hour).padStart(2, '0')}:00`;
                       return (
                         <option value={time} key={time}>
-                          {time}
+                          {timeLabel(time)}
                         </option>
                       );
                     })}
@@ -924,7 +1211,7 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                       const time = `${String(hour).padStart(2, '0')}:00`;
                       return (
                         <option value={time} key={time}>
-                          {time}
+                          {timeLabel(time)}
                         </option>
                       );
                     })}
@@ -989,6 +1276,59 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                 </Button>
               </div>
             </section>
+            <section id="trainers" className="trainer-settings">
+              <div className="trainer-heading">
+                <div>
+                  <h3>Trainers</h3>
+                  <p>
+                    Add trainers and publish their available dates and times.
+                  </p>
+                </div>
+                <button
+                  className="trainer-add-button"
+                  aria-label="Add trainer"
+                  title="Add trainer"
+                  onClick={() => setTrainerDialog(true)}
+                >
+                  <Plus />
+                </button>
+              </div>
+              {trainers.length === 0 ? (
+                <div className="owner-empty">No trainers added yet.</div>
+              ) : (
+                <div className="trainer-list">
+                  {trainers.map((trainer) => (
+                    <article key={trainer.id}>
+                      <div className="trainer-avatar">
+                        {trainer.name.slice(0, 1).toUpperCase()}
+                      </div>
+                      <div>
+                        <strong>{trainer.name}</strong>
+                        <a href={`tel:${trainer.mobile}`}>{trainer.mobile}</a>
+                        <p>
+                          Available on{' '}
+                          {trainer.availableDates
+                            .map((date) =>
+                              new Date(
+                                `${date}T12:00:00+08:00`,
+                              ).toLocaleDateString('en-PH', {
+                                month: 'short',
+                                day: 'numeric',
+                                weekday: 'short',
+                              }),
+                            )
+                            .join(', ')}
+                        </p>
+                        <span>
+                          {timeLabel(trainer.startTime)}–
+                          {timeLabel(trainer.endTime)}
+                        </span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
           </div>
         </section>
         <section className="owner-card venue-price-setting">
@@ -1016,16 +1356,202 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
             </label>
             <Button onClick={savePrice}>Save price</Button>
           </div>
+          <div className="promotion-settings" id="promotions">
+            <div className="trainer-heading">
+              <div>
+                <p className="eyebrow">Promotions</p>
+                <h3>Promotion codes</h3>
+                <p>
+                  Create limited discount codes. Expired promotions are removed
+                  automatically. Codes apply only while creating a new booking
+                  and cannot be added to existing reservations.
+                </p>
+              </div>
+              <button
+                className="trainer-add-button"
+                aria-label="Add promotion"
+                title="Add promotion"
+                onClick={() => openPromotion()}
+              >
+                <Plus />
+              </button>
+            </div>
+            {promotions.length === 0 ? (
+              <div className="owner-empty">No active promotions.</div>
+            ) : (
+              <div className="promotion-list">
+                {promotions.map((promotion) => (
+                  <article key={promotion.id}>
+                    <div className="promotion-value">
+                      <strong>{promotion.percentage}%</strong>
+                      <span>OFF</span>
+                    </div>
+                    <div>
+                      <h4>{promotion.name}</h4>
+                      <p>{promotion.description}</p>
+                      <code>{promotion.code}</code>
+                      <small>
+                        {promotion.usedCount}/{promotion.usageLimit} used ·
+                        Expires {promotion.expiryDate}
+                      </small>
+                    </div>
+                    <div className="promotion-actions">
+                      <button onClick={() => openPromotionShare(promotion)}>
+                        Facebook
+                      </button>
+                      <button onClick={() => openPromotion(promotion)}>
+                        Edit
+                      </button>
+                      <button onClick={() => removePromotion(promotion.id)}>
+                        Remove
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            )}
+          </div>
         </section>
-        <section className="owner-card auto-booking-status">
-          <span>✓</span>
-          <div>
-            <p className="eyebrow">Automatic booking active</p>
-            <h2>No approval queue needed</h2>
-            <p>
-              Available courts are assigned and confirmed immediately. Conflict
-              checks prevent the same court and time from being booked twice.
-            </p>
+        <section className="owner-card activities-status">
+          <div className="activities-heading">
+            <p className="eyebrow">Activities</p>
+            <h2>Venue activities</h2>
+          </div>
+          <div className="assignment-support-grid">
+            <section>
+              <div className="assignment-support-title">
+                <div>
+                  <p className="eyebrow">Trainers</p>
+                  <h3>
+                    {
+                      trainers.filter((trainer) =>
+                        trainer.availableDates.includes(today),
+                      ).length
+                    }{' '}
+                    {trainers.filter((trainer) =>
+                      trainer.availableDates.includes(today),
+                    ).length === 1
+                      ? 'trainer'
+                      : 'trainers'}{' '}
+                    available
+                  </h3>
+                </div>
+                <a href="/owner/settings#trainers">Manage</a>
+              </div>
+              {trainers.filter((trainer) =>
+                trainer.availableDates.includes(today),
+              ).length === 0 ? (
+                <p className="assignment-empty">
+                  No trainer availability for this date.
+                </p>
+              ) : (
+                <div className="assignment-trainer-list">
+                  {trainers
+                    .filter((trainer) => trainer.availableDates.includes(today))
+                    .map((trainer) => (
+                      <span key={trainer.id}>
+                        <strong>{trainer.name}</strong>
+                        {timeLabel(trainer.startTime)}–
+                        {timeLabel(trainer.endTime)}
+                      </span>
+                    ))}
+                </div>
+              )}
+            </section>
+            <section>
+              <div className="assignment-support-title">
+                <div>
+                  <p className="eyebrow">Promotions</p>
+                  <h3>{promotions.length} active promotions</h3>
+                </div>
+                <a href="/owner/settings#promotions">Manage</a>
+              </div>
+              {promotions.length === 0 ? (
+                <p className="assignment-empty">No active promotions.</p>
+              ) : (
+                <div className="assignment-promotion-list">
+                  {promotions.map((promotion) => (
+                    <article key={promotion.id}>
+                      <div>
+                        <strong>{promotion.name}</strong>
+                        <span>
+                          {String(promotion.usedCount).padStart(2, '0')}/
+                          {String(promotion.usageLimit).padStart(2, '0')} used
+                        </span>
+                      </div>
+                      <button onClick={() => openPromotionShare(promotion)}>
+                        Publish to Facebook
+                      </button>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+            <section>
+              <div className="assignment-support-title">
+                <div>
+                  <p className="eyebrow">Tournaments</p>
+                  <h3>
+                    {
+                      tournaments.filter(
+                        (tournament) => tournament.status === 'published',
+                      ).length
+                    }{' '}
+                    in progress
+                  </h3>
+                </div>
+                <a href="/owner/tournaments">Manage</a>
+              </div>
+              {tournaments.filter(
+                (tournament) => tournament.status === 'published',
+              ).length === 0 ? (
+                <p className="assignment-empty">No active tournaments.</p>
+              ) : (
+                <div className="assignment-tournament-list">
+                  {tournaments
+                    .filter((tournament) => tournament.status === 'published')
+                    .map((tournament) => {
+                      const matches = (tournament.matches ?? []) as Array<{
+                          id: string;
+                          round: string;
+                          winnerId: string | null;
+                          topId: string | null;
+                          bottomId: string | null;
+                        }>,
+                        final = matches.find(
+                          (match) => match.round === 'final',
+                        ),
+                        semifinals = matches.filter(
+                          (match) => match.round === 'semifinal',
+                        ),
+                        stage = final?.winnerId
+                          ? 'Completed'
+                          : final?.topId || final?.bottomId
+                            ? 'Final'
+                            : semifinals.some(
+                                  (match) =>
+                                    match.topId ||
+                                    match.bottomId ||
+                                    match.winnerId,
+                                )
+                              ? 'Semifinals'
+                              : 'Elimination round';
+                      return (
+                        <article key={tournament.id}>
+                          <div>
+                            <strong>{tournament.title}</strong>
+                            <span>
+                              {tournament.registrationCount}/
+                              {tournament.max_entries} registered
+                            </span>
+                          </div>
+                          <b>{stage}</b>
+                        </article>
+                      );
+                    })}
+                </div>
+              )}
+            </section>
           </div>
         </section>
         <section className="owner-card court-schedule">
@@ -1054,7 +1580,7 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                 </button>
               </div>
               <label className="schedule-date-control">
-                Selected date
+                Change date
                 <input
                   type="date"
                   value={scheduleDate}
@@ -1182,6 +1708,31 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                   {displayedScheduleDate}
                 </time>
               </div>
+              <div
+                className="schedule-status-legend"
+                aria-label="Schedule color legend"
+              >
+                <span>
+                  <i className="playing" />
+                  Playing
+                </span>
+                <span>
+                  <i className="queued" />
+                  On queue
+                </span>
+                <span>
+                  <i className="available" />
+                  Available
+                </span>
+                <span>
+                  <i className="cancelled" />
+                  Cancelled / no-show
+                </span>
+                <span>
+                  <i className="finished" />
+                  Finished
+                </span>
+              </div>
               <div className="court-grid timetable-grid">
                 {courts.map((number) => (
                   <article key={number}>
@@ -1193,11 +1744,11 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                           hour * 60 >= startMinutes(b) &&
                           hour * 60 < startMinutes(b) + b.durationHours * 60,
                       );
+                      const state = booking
+                        ? slotState(booking, hour)
+                        : 'available';
                       return (
-                        <div
-                          className={`court-slot ${booking ? 'booked' : 'available'}`}
-                          key={hour}
-                        >
+                        <div className={`court-slot ${state}`} key={hour}>
                           <time>{hourLabel(hour)}</time>
                           <div>
                             {booking ? (
@@ -1206,12 +1757,23 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                                   {booking.playerName ?? booking.playerEmail}
                                 </b>
                                 <small>
-                                  {booking.status === 'checked_in'
-                                    ? 'Playing'
-                                    : booking.status === 'completed'
-                                      ? 'Completed'
-                                      : 'Confirmed'}{' '}
-                                  · {booking.paymentStatus}
+                                  <span>
+                                    {state === 'playing'
+                                      ? 'Playing'
+                                      : state === 'queued'
+                                        ? 'On queue'
+                                        : state === 'cancelled'
+                                          ? booking.status === 'no_show'
+                                            ? 'No-show'
+                                            : 'Cancelled'
+                                          : 'Finished'}
+                                  </span>{' '}
+                                  ·{' '}
+                                  <b
+                                    className={`slot-payment ${booking.paymentStatus}`}
+                                  >
+                                    {booking.paymentStatus}
+                                  </b>
                                 </small>
                               </>
                             ) : (
@@ -1252,11 +1814,17 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                 <article key={b.id}>
                   <div className="queue-position">
                     <b>
-                      {b.status === 'checked_in' ? 'Playing' : `#${index + 1}`}
+                      {b.status === 'checked_in' &&
+                      b.paymentStatus === 'paid' &&
+                      queueDate === today &&
+                      now >= startMinutes(b) &&
+                      now < startMinutes(b) + b.durationHours * 60
+                        ? 'Playing'
+                        : `#${index + 1}`}
                     </b>
                     <strong>{b.playerName ?? b.playerEmail}</strong>
                     <span>
-                      {b.startTime}–{endTime(b)} · {b.durationHours}{' '}
+                      {bookingTimeRange(b)} · {b.durationHours}{' '}
                       {b.durationHours === 1 ? 'hour' : 'hours'}
                     </span>
                     <small
@@ -1269,15 +1837,104 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                           : 'Notification pending'}
                     </small>
                     <div className="queue-communication">
-                      <button onClick={() => openContact(b, 'remind')}>
-                        Remind
+                      <button
+                        title="Send reminder"
+                        aria-label="Send reminder"
+                        onClick={() => openContact(b, 'remind')}
+                      >
+                        <Bell />
                       </button>
-                      <button onClick={() => openContact(b, 'call')}>
-                        Call
+                      <button
+                        title="Call customer"
+                        aria-label="Call customer"
+                        onClick={() => openContact(b, 'call')}
+                      >
+                        <Phone />
                       </button>
-                      <button onClick={() => openContact(b, 'message')}>
-                        Message
+                      <button
+                        className="queue-message-button"
+                        title="Message customer"
+                        aria-label="Message customer"
+                        onClick={() => openContact(b, 'message')}
+                      >
+                        <MessageCircle />
+                        {messages.filter(
+                          (message) =>
+                            message.bookingId === b.id &&
+                            message.sender === 'customer',
+                        ).length > 0 && (
+                          <b className="queue-message-badge">
+                            {
+                              messages.filter(
+                                (message) =>
+                                  message.bookingId === b.id &&
+                                  message.sender === 'customer',
+                              ).length
+                            }
+                          </b>
+                        )}
                       </button>
+                      {b.paymentStatus === 'unpaid' && (
+                        <Button
+                          size="icon"
+                          variant="outline"
+                          title="Mark paid"
+                          aria-label="Mark paid"
+                          onClick={() =>
+                            setPaymentDialog({
+                              booking: b,
+                              targetStatus: 'paid',
+                              method: 'pay_at_court',
+                            })
+                          }
+                        >
+                          <CircleDollarSign />
+                        </Button>
+                      )}
+                      {b.status === 'confirmed' && (
+                        <>
+                          <Button
+                            size="icon"
+                            title="Check in customer"
+                            aria-label="Check in customer"
+                            onClick={() => {
+                              if (b.paymentStatus !== 'paid') {
+                                setNotice(
+                                  'Payment is required before customer check-in.',
+                                );
+                                setPaymentDialog({
+                                  booking: b,
+                                  targetStatus: 'paid',
+                                  method: 'pay_at_court',
+                                });
+                                return;
+                              }
+                              decide(b.id, 'checked_in');
+                            }}
+                          >
+                            <LogIn />
+                          </Button>
+                          <Button
+                            size="icon"
+                            variant="destructive"
+                            title="Mark no-show"
+                            aria-label="Mark no-show"
+                            onClick={() => decide(b.id, 'no_show')}
+                          >
+                            <UserX />
+                          </Button>
+                        </>
+                      )}
+                      {b.status === 'checked_in' && (
+                        <Button
+                          size="icon"
+                          title="Complete booking"
+                          aria-label="Complete booking"
+                          onClick={() => decide(b.id, 'completed')}
+                        >
+                          <CheckCircle2 />
+                        </Button>
+                      )}
                     </div>
                   </div>
                   <div>
@@ -1285,81 +1942,556 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                       {b.status.replace('_', ' ')}
                     </span>
                     <strong>Court {b.courtNumber}</strong>
-                    <small className={`history-payment ${b.paymentStatus}`}>
-                      {b.paymentStatus}
-                    </small>
-                  </div>
-                  <div className="status-actions">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() =>
-                        changePayment(
-                          b.id,
-                          b.paymentStatus === 'paid' ? 'unpaid' : 'paid',
-                        )
-                      }
+                    <strong
+                      className={`history-payment payment-status-emphasis ${b.paymentStatus}`}
                     >
-                      Mark {b.paymentStatus === 'paid' ? 'unpaid' : 'paid'}
-                    </Button>
-                    {b.status === 'confirmed' && (
-                      <>
-                        <Button
-                          size="sm"
-                          onClick={() => decide(b.id, 'checked_in')}
-                        >
-                          Check in
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="destructive"
-                          onClick={() => decide(b.id, 'no_show')}
-                        >
-                          No-show
-                        </Button>
-                      </>
-                    )}
-                    {b.status === 'checked_in' && (
-                      <Button
-                        size="sm"
-                        onClick={() => decide(b.id, 'completed')}
-                      >
-                        Complete
-                      </Button>
-                    )}
+                      {b.paymentStatus === 'paid' ? '✓ PAID' : '● UNPAID'}
+                    </strong>
                   </div>
                 </article>
               ))
             )}
           </div>
         </section>
-        <section className="owner-card owner-inbox" id="inbox">
-          <div>
-            <p className="eyebrow">Customer replies</p>
-            <h2>Inbox</h2>
-          </div>
-          {messages.filter((message) => message.sender === 'customer')
-            .length === 0 ? (
-            <div className="owner-empty">No customer replies yet.</div>
-          ) : (
-            <div className="inbox-list">
-              {messages
-                .filter((message) => message.sender === 'customer')
-                .map((message) => (
-                  <article key={message.id}>
-                    <div>
-                      <strong>{message.playerName}</strong>
-                      <span>{message.bookingId}</span>
-                    </div>
-                    <p>{message.body}</p>
-                    <time>
-                      {new Date(message.createdAt).toLocaleString('en-PH')}
-                    </time>
-                  </article>
-                ))}
+        <section className="owner-card completed-sessions-card">
+          <div className="dated-schedule-heading">
+            <div>
+              <p className="eyebrow">Day record</p>
+              <h2>Completed sessions</h2>
+              <p className="supporting">
+                Finished, cancelled, and no-show reservations for this queue
+                date.
+              </p>
             </div>
-          )}
+            <a className="finance-back" href="/owner/finance">
+              View finance report
+            </a>
+          </div>
+          <div className="completed-session-list">
+            {completedQueue.length === 0 ? (
+              <div className="owner-empty">
+                No completed sessions for this date.
+              </div>
+            ) : (
+              completedQueue.map((b) => {
+                const recordedStatus = ['cancelled', 'no_show'].includes(
+                  b.status,
+                )
+                  ? b.status.replace('_', ' ')
+                  : 'completed';
+                return (
+                  <article key={`completed-${b.id}`}>
+                    <div>
+                      <strong>{b.playerName ?? b.playerEmail}</strong>
+                      <span>
+                        {bookingTimeRange(b)} · Court {b.courtNumber}
+                      </span>
+                    </div>
+                    <b className={`completion-state ${recordedStatus}`}>
+                      {recordedStatus}
+                    </b>
+                    <strong className={`slot-payment ${b.paymentStatus}`}>
+                      {b.paymentStatus}
+                    </strong>
+                  </article>
+                );
+              })
+            )}
+          </div>
         </section>
+        {promotionShare && (
+          <div
+            className="contact-dialog-backdrop"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setPromotionShare(null);
+            }}
+          >
+            <section
+              className="contact-dialog promotion-share-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="promotion-share-title"
+            >
+              <button
+                className="contact-dialog-close"
+                aria-label="Close"
+                onClick={() => setPromotionShare(null)}
+              >
+                ×
+              </button>
+              <p className="eyebrow">Facebook promotion draft</p>
+              <h2 id="promotion-share-title">
+                {promotionShare.promotion.name}
+              </h2>
+              <label className="contact-message-field">
+                Draft message
+                <textarea
+                  rows={7}
+                  value={promotionShare.draft}
+                  onChange={(event) =>
+                    setPromotionShare({
+                      ...promotionShare,
+                      draft: event.target.value,
+                    })
+                  }
+                />
+              </label>
+              <p className="facebook-share-note">
+                The draft will be copied. Paste it into the Facebook post window
+                after it opens.
+              </p>
+              <Button
+                onClick={async () => {
+                  await navigator.clipboard
+                    .writeText(promotionShare.draft)
+                    .catch(() => undefined);
+                  window.open(
+                    `https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(window.location.origin)}`,
+                    '_blank',
+                    'noopener,noreferrer',
+                  );
+                }}
+              >
+                Copy draft & open Facebook
+              </Button>
+            </section>
+          </div>
+        )}
+        {promotionDialog && (
+          <div
+            className="contact-dialog-backdrop"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget)
+                setPromotionDialog(false);
+            }}
+          >
+            <section
+              className="contact-dialog promotion-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="promotion-dialog-title"
+            >
+              <button
+                className="contact-dialog-close"
+                aria-label="Close"
+                onClick={() => setPromotionDialog(false)}
+              >
+                ×
+              </button>
+              <p className="eyebrow">Pricing promotion</p>
+              <h2 id="promotion-dialog-title">
+                {promotionForm.id ? 'Edit promotion' : 'Add promotion'}
+              </h2>
+              <div className="promotion-form-grid">
+                <label>
+                  Promotion name
+                  <Input
+                    maxLength={80}
+                    value={promotionForm.name}
+                    onChange={(event) =>
+                      setPromotionForm({
+                        ...promotionForm,
+                        name: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Discount percentage
+                  <Input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={promotionForm.percentage}
+                    onChange={(event) =>
+                      setPromotionForm({
+                        ...promotionForm,
+                        percentage: Number(event.target.value),
+                      })
+                    }
+                  />
+                </label>
+                <label className="promotion-description-field">
+                  Description
+                  <textarea
+                    rows={3}
+                    maxLength={300}
+                    value={promotionForm.description}
+                    onChange={(event) =>
+                      setPromotionForm({
+                        ...promotionForm,
+                        description: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Number of people who can use it
+                  <Input
+                    type="number"
+                    min={1}
+                    max={100000}
+                    value={promotionForm.usageLimit}
+                    onChange={(event) =>
+                      setPromotionForm({
+                        ...promotionForm,
+                        usageLimit: Number(event.target.value),
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Expiry date
+                  <Input
+                    type="date"
+                    min={today}
+                    value={promotionForm.expiryDate}
+                    onChange={(event) =>
+                      setPromotionForm({
+                        ...promotionForm,
+                        expiryDate: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+              </div>
+              <div className="promotion-code-control">
+                <label>
+                  Promotion code
+                  <Input
+                    readOnly
+                    value={promotionForm.code}
+                    placeholder="Generate a code"
+                  />
+                </label>
+                <Button
+                  variant="outline"
+                  onClick={() => {
+                    const prefix =
+                      promotionForm.name
+                        .replace(/[^a-z0-9]/gi, '')
+                        .slice(0, 6)
+                        .toUpperCase() || 'BOHOL';
+                    setPromotionForm({
+                      ...promotionForm,
+                      code: `${prefix}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`,
+                    });
+                  }}
+                >
+                  Generate code
+                </Button>
+              </div>
+              <fieldset className="promotion-restrictions">
+                <legend>Restrictions</legend>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={promotionForm.oncePerCustomer}
+                    onChange={(event) =>
+                      setPromotionForm({
+                        ...promotionForm,
+                        oncePerCustomer: event.target.checked,
+                      })
+                    }
+                  />
+                  Can be used once per customer
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={promotionForm.onlineOnly}
+                    onChange={(event) =>
+                      setPromotionForm({
+                        ...promotionForm,
+                        onlineOnly: event.target.checked,
+                      })
+                    }
+                  />
+                  Online payment only
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={promotionForm.audience === 'new_registration'}
+                    onChange={(event) =>
+                      setPromotionForm({
+                        ...promotionForm,
+                        audience: event.target.checked
+                          ? 'new_registration'
+                          : 'all_users',
+                      })
+                    }
+                  />
+                  New registrations only
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={promotionForm.audience === 'all_users'}
+                    onChange={() =>
+                      setPromotionForm({
+                        ...promotionForm,
+                        audience: 'all_users',
+                      })
+                    }
+                  />
+                  All users
+                </label>
+              </fieldset>
+              <Button
+                disabled={
+                  promotionSaving ||
+                  !promotionForm.name.trim() ||
+                  !promotionForm.description.trim() ||
+                  !promotionForm.code
+                }
+                onClick={savePromotion}
+              >
+                {promotionSaving ? 'Saving…' : 'Submit promotion'}
+              </Button>
+            </section>
+          </div>
+        )}
+        {trainerDialog && (
+          <div
+            className="contact-dialog-backdrop"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setTrainerDialog(false);
+            }}
+          >
+            <section
+              className="contact-dialog trainer-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="trainer-dialog-title"
+            >
+              <button
+                className="contact-dialog-close"
+                aria-label="Close"
+                onClick={() => setTrainerDialog(false)}
+              >
+                ×
+              </button>
+              <p className="eyebrow">Trainer availability</p>
+              <h2 id="trainer-dialog-title">Add a trainer</h2>
+              <div className="trainer-form-grid">
+                <label>
+                  Trainer name
+                  <Input
+                    maxLength={80}
+                    value={trainerForm.name}
+                    onChange={(event) =>
+                      setTrainerForm({
+                        ...trainerForm,
+                        name: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Mobile number
+                  <Input
+                    type="tel"
+                    maxLength={30}
+                    value={trainerForm.mobile}
+                    onChange={(event) =>
+                      setTrainerForm({
+                        ...trainerForm,
+                        mobile: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Available from
+                  <Input
+                    type="time"
+                    value={trainerForm.startTime}
+                    onChange={(event) =>
+                      setTrainerForm({
+                        ...trainerForm,
+                        startTime: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  Available until
+                  <Input
+                    type="time"
+                    value={trainerForm.endTime}
+                    onChange={(event) =>
+                      setTrainerForm({
+                        ...trainerForm,
+                        endTime: event.target.value,
+                      })
+                    }
+                  />
+                </label>
+              </div>
+              <div className="trainer-date-picker">
+                <label>
+                  Select an available date
+                  <Input
+                    type="date"
+                    min={today}
+                    value={trainerDate}
+                    onChange={(event) => setTrainerDate(event.target.value)}
+                  />
+                </label>
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    setTrainerForm({
+                      ...trainerForm,
+                      availableDates: [
+                        ...new Set([
+                          ...trainerForm.availableDates,
+                          trainerDate,
+                        ]),
+                      ].sort(),
+                    })
+                  }
+                >
+                  <Plus /> Add date
+                </Button>
+              </div>
+              <div className="trainer-selected-dates">
+                {trainerForm.availableDates.length === 0 ? (
+                  <span>No dates selected.</span>
+                ) : (
+                  trainerForm.availableDates.map((date) => (
+                    <button
+                      key={date}
+                      title="Remove date"
+                      onClick={() =>
+                        setTrainerForm({
+                          ...trainerForm,
+                          availableDates: trainerForm.availableDates.filter(
+                            (item) => item !== date,
+                          ),
+                        })
+                      }
+                    >
+                      {date} ×
+                    </button>
+                  ))
+                )}
+              </div>
+              <Button
+                disabled={
+                  trainerSaving ||
+                  !trainerForm.name.trim() ||
+                  !trainerForm.mobile.trim() ||
+                  trainerForm.availableDates.length === 0
+                }
+                onClick={saveTrainer}
+              >
+                {trainerSaving ? 'Saving…' : 'Submit trainer'}
+              </Button>
+            </section>
+          </div>
+        )}
+        {paymentDialog && (
+          <div
+            className="contact-dialog-backdrop"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setPaymentDialog(null);
+            }}
+          >
+            <section
+              className="contact-dialog payment-confirm-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="payment-dialog-title"
+            >
+              <button
+                className="contact-dialog-close"
+                aria-label="Close"
+                onClick={() => setPaymentDialog(null)}
+              >
+                ×
+              </button>
+              <p className="eyebrow">Payment confirmation</p>
+              <h2 id="payment-dialog-title">
+                Mark booking {paymentDialog.targetStatus}
+              </h2>
+              <div className="payment-dialog-booking">
+                <div>
+                  <span>Customer</span>
+                  <strong>
+                    {paymentDialog.booking.playerName ??
+                      paymentDialog.booking.playerEmail}
+                  </strong>
+                </div>
+                <div>
+                  <span>Amount</span>
+                  <strong>
+                    {money.format(paymentDialog.booking.totalCentavos / 100)}
+                  </strong>
+                </div>
+              </div>
+              {paymentDialog.targetStatus === 'paid' ? (
+                <fieldset className="payment-method-options">
+                  <legend>How did the customer pay?</legend>
+                  <label
+                    className={
+                      paymentDialog.method === 'online' ? 'selected' : ''
+                    }
+                  >
+                    <input
+                      type="radio"
+                      name="owner-payment-method"
+                      checked={paymentDialog.method === 'online'}
+                      onChange={() =>
+                        setPaymentDialog({
+                          ...paymentDialog,
+                          method: 'online',
+                        })
+                      }
+                    />
+                    <span>Online payment</span>
+                  </label>
+                  <label
+                    className={
+                      paymentDialog.method === 'pay_at_court' ? 'selected' : ''
+                    }
+                  >
+                    <input
+                      type="radio"
+                      name="owner-payment-method"
+                      checked={paymentDialog.method === 'pay_at_court'}
+                      onChange={() =>
+                        setPaymentDialog({
+                          ...paymentDialog,
+                          method: 'pay_at_court',
+                        })
+                      }
+                    />
+                    <span>Pay over the counter</span>
+                  </label>
+                </fieldset>
+              ) : (
+                <p className="payment-unpaid-warning">
+                  This will remove the paid status from this booking.
+                </p>
+              )}
+              <div className="payment-dialog-actions">
+                <Button
+                  variant="outline"
+                  onClick={() => setPaymentDialog(null)}
+                >
+                  Cancel
+                </Button>
+                <Button disabled={savingPayment} onClick={changePayment}>
+                  {savingPayment
+                    ? 'Saving…'
+                    : `Confirm ${paymentDialog.targetStatus}`}
+                </Button>
+              </div>
+            </section>
+          </div>
+        )}
         {contactDialog && (
           <div
             className="contact-dialog-backdrop"
@@ -1394,10 +2526,7 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
               <div className="contact-booking-summary">
                 <span>Court {contactDialog.booking.courtNumber}</span>
                 <span>{contactDialog.booking.bookingDate}</span>
-                <span>
-                  {contactDialog.booking.startTime}–
-                  {endTime(contactDialog.booking)}
-                </span>
+                <span>{bookingTimeRange(contactDialog.booking)}</span>
               </div>
               {contactDialog.mode === 'call' ? (
                 <div className="contact-phone">
@@ -1414,8 +2543,46 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                 </div>
               ) : (
                 <>
+                  {contactDialog.mode === 'message' && (
+                    <div className="owner-message-thread">
+                      {messages.filter(
+                        (message) =>
+                          message.bookingId === contactDialog.booking.id,
+                      ).length === 0 ? (
+                        <p className="owner-message-empty">
+                          No messages for this booking yet.
+                        </p>
+                      ) : (
+                        messages
+                          .filter(
+                            (message) =>
+                              message.bookingId === contactDialog.booking.id,
+                          )
+                          .slice()
+                          .reverse()
+                          .map((message) => (
+                            <article
+                              key={message.id}
+                              className={`owner-message-bubble ${message.sender}`}
+                            >
+                              <strong>
+                                {message.sender === 'owner'
+                                  ? 'Joma'
+                                  : message.playerName}
+                              </strong>
+                              <p>{message.body}</p>
+                              <time>
+                                {new Date(message.createdAt).toLocaleString(
+                                  'en-PH',
+                                )}
+                              </time>
+                            </article>
+                          ))
+                      )}
+                    </div>
+                  )}
                   <label className="contact-message-field">
-                    Message
+                    {contactDialog.mode === 'message' ? 'Reply' : 'Message'}
                     <textarea
                       rows={5}
                       maxLength={500}
@@ -1437,7 +2604,7 @@ export function OwnerDashboard({ userEmail }: { userEmail: string }) {
                       ? 'Sending…'
                       : contactDialog.mode === 'remind'
                         ? 'Send reminder'
-                        : 'Send message'}
+                        : 'Send reply'}
                   </Button>
                 </>
               )}

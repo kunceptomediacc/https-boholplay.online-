@@ -36,3 +36,7 @@ next-env.d.ts
 /.wrangler/
 /outputs/
 /work/
+
+# sensitive/local data
+.dev.vars
+boholplay-production-backup.sql

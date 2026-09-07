@@ -1,17 +1,28 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "boholplay-staging",
+  "workers_dev": false,
   "main": "dist/server/index.js",
   "compatibility_date": "2026-05-15",
   "compatibility_flags": ["nodejs_compat"],
   "assets": {
     "directory": "dist/client"
   },
+  "routes": [
+    {
+      "pattern": "boholplay.online",
+      "custom_domain": true
+    },
+    {
+      "pattern": "www.boholplay.online",
+      "custom_domain": true
+    }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "boholplay-staging",
-      "database_id": "354b2389-75e4-4fc2-9cf6-f0ef1b71ddd2"
+      "database_id": "9a2002a8-72e6-43e4-9d6a-6630c798ee98"
     }
   ],
   "observability": {

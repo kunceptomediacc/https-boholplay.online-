@@ -9,6 +9,73 @@ const money = new Intl.NumberFormat('en-PH', {
 });
 const today = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
 type Tournament = Record<string, any>;
+type ManagedMatch = {
+  id: string;
+  round: string;
+  label: string;
+  topId: string | null;
+  topName: string;
+  bottomId: string | null;
+  bottomName: string;
+  winnerId: string | null;
+  result: string | null;
+};
+
+function ManagedBracket({
+  matches,
+  onResult,
+}: {
+  matches: ManagedMatch[];
+  onResult: (
+    match: ManagedMatch,
+    participantId: string,
+    result: string,
+  ) => void;
+}) {
+  return (
+    <div className="managed-bracket">
+      {(['elimination', 'semifinal', 'final'] as const).map((round) => (
+        <section key={round}>
+          <h5>{round === 'final' ? 'Final' : `${round} round`}</h5>
+          {matches
+            .filter((match) => match.round === round)
+            .map((match) => (
+              <article className="managed-match-card" key={match.id}>
+                <small>{match.label}</small>
+                {[
+                  { id: match.topId, name: match.topName },
+                  { id: match.bottomId, name: match.bottomName },
+                ].map((player, index) => (
+                  <div
+                    className={match.winnerId === player.id ? 'winner' : ''}
+                    key={`${match.id}-${index}`}
+                  >
+                    <span>{player.name}</span>
+                    {player.id && !match.winnerId && (
+                      <select
+                        defaultValue=""
+                        aria-label={`Result for ${player.name}`}
+                        onChange={(event) => {
+                          if (event.target.value)
+                            onResult(match, player.id!, event.target.value);
+                        }}
+                      >
+                        <option value="">Choose result</option>
+                        <option value="winner">Winner</option>
+                        <option value="default">Win by default</option>
+                        <option value="disqualified">Disqualify</option>
+                      </select>
+                    )}
+                    {match.winnerId === player.id && <b>Winner</b>}
+                  </div>
+                ))}
+              </article>
+            ))}
+        </section>
+      ))}
+    </div>
+  );
+}
 
 function MatchCard({
   label,
@@ -140,10 +207,14 @@ export function TournamentManager() {
       durationHours: 8,
       scheduleMode: 'daily',
       customDates: '',
+      courtsUsed: 1,
+      courtNumbers: [1] as number[],
     }),
     [tournaments, setTournaments] = useState<Tournament[]>([]),
     [registrations, setRegistrations] = useState<Tournament[]>([]),
     [price, setPrice] = useState(250),
+    [courtCount, setCourtCount] = useState(1),
+    [editingId, setEditingId] = useState<string | null>(null),
     [notice, setNotice] = useState('');
   const load = useCallback(async () => {
     const [a, b] = await Promise.all([
@@ -155,13 +226,14 @@ export function TournamentManager() {
     setTournaments(data.tournaments ?? []);
     setRegistrations(data.registrations ?? []);
     setPrice((venue.venue?.priceCentavos ?? 25000) / 100);
+    setCourtCount(venue.venue?.courtCount ?? 1);
   }, []);
   useEffect(() => {
     load();
   }, [load]);
   const suggested = useMemo(() => {
     const gross = form.maxEntries * form.registrationPesos,
-      court = price * form.durationHours,
+      court = price * form.durationHours * form.courtsUsed,
       net = Math.max(0, gross - court);
     return {
       gross,
@@ -171,7 +243,13 @@ export function TournamentManager() {
       second: net * 0.3,
       third: net * 0.2,
     };
-  }, [form.maxEntries, form.registrationPesos, form.durationHours, price]);
+  }, [
+    form.maxEntries,
+    form.registrationPesos,
+    form.durationHours,
+    form.courtsUsed,
+    price,
+  ]);
   async function save() {
     setNotice('');
     const response = await fetch('/api/owner/tournaments', {
@@ -180,9 +258,9 @@ export function TournamentManager() {
       body: JSON.stringify({
         ...form,
         registrationCentavos: form.registrationPesos * 100,
-        firstPrizeCentavos: form.firstPrizePesos * 100,
-        secondPrizeCentavos: form.secondPrizePesos * 100,
-        thirdPrizeCentavos: form.thirdPrizePesos * 100,
+        firstPrizeCentavos: (form.firstPrizePesos || suggested.first) * 100,
+        secondPrizeCentavos: (form.secondPrizePesos || suggested.second) * 100,
+        thirdPrizeCentavos: (form.thirdPrizePesos || suggested.third) * 100,
       }),
     });
     const data = await response.json();
@@ -191,6 +269,76 @@ export function TournamentManager() {
       setForm({ ...form, title: '', description: '' });
       await load();
     }
+  }
+  async function updatePublished() {
+    if (!editingId) return;
+    const response = await fetch('/api/owner/tournaments', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: editingId,
+        title: form.title,
+        division: form.division,
+        description: form.description,
+        firstPrizeCentavos: form.firstPrizePesos * 100,
+        secondPrizeCentavos: form.secondPrizePesos * 100,
+        thirdPrizeCentavos: form.thirdPrizePesos * 100,
+      }),
+    });
+    const data = await response.json();
+    setNotice(response.ok ? 'Published tournament updated.' : data.error);
+    if (response.ok) {
+      setEditingId(null);
+      await load();
+    }
+  }
+  function editTournament(tournament: Tournament) {
+    setEditingId(tournament.id);
+    setForm({
+      ...form,
+      title: tournament.title,
+      division: tournament.division,
+      description: tournament.description,
+      firstPrizePesos: tournament.first_prize_centavos / 100,
+      secondPrizePesos: tournament.second_prize_centavos / 100,
+      thirdPrizePesos: tournament.third_prize_centavos / 100,
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+  async function remove(id: string) {
+    if (!window.confirm('Remove this tournament and release its courts?'))
+      return;
+    const response = await fetch('/api/owner/tournaments', {
+      method: 'DELETE',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    const data = await response.json();
+    setNotice(
+      response.ok ? 'Tournament removed and courts released.' : data.error,
+    );
+    if (response.ok) await load();
+  }
+  async function setMatchResult(
+    tournamentId: string,
+    match: ManagedMatch,
+    participantId: string,
+    result: string,
+  ) {
+    const response = await fetch('/api/owner/tournaments', {
+      method: 'PUT',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        id: tournamentId,
+        action: 'match_result',
+        matchId: match.id,
+        participantId,
+        result,
+      }),
+    });
+    const data = await response.json();
+    setNotice(response.ok ? `${match.label} result saved.` : data.error);
+    if (response.ok) await load();
   }
   async function publish(id: string) {
     const response = await fetch('/api/owner/tournaments', {
@@ -358,6 +506,62 @@ export function TournamentManager() {
               />
             </label>
           )}
+          <h3>Courts to reserve</h3>
+          <div className="tournament-court-settings">
+            <label>
+              Number of courts
+              <Input
+                type="number"
+                min={1}
+                max={courtCount}
+                value={form.courtsUsed}
+                onChange={(event) => {
+                  const count = Math.max(
+                    1,
+                    Math.min(courtCount, Number(event.target.value)),
+                  );
+                  setForm({
+                    ...form,
+                    courtsUsed: count,
+                    courtNumbers: Array.from(
+                      { length: count },
+                      (_, index) => form.courtNumbers[index] ?? index + 1,
+                    ),
+                  });
+                }}
+              />
+            </label>
+            <div>
+              <span>Select preferred courts</span>
+              <div className="tournament-court-options">
+                {Array.from(
+                  { length: courtCount },
+                  (_, index) => index + 1,
+                ).map((court) => (
+                  <button
+                    type="button"
+                    className={
+                      form.courtNumbers.includes(court) ? 'selected' : ''
+                    }
+                    key={court}
+                    onClick={() => {
+                      const selected = form.courtNumbers.includes(court)
+                        ? form.courtNumbers.filter((number) => number !== court)
+                        : [...form.courtNumbers, court];
+                      if (selected.length > form.courtsUsed) selected.shift();
+                      setForm({ ...form, courtNumbers: selected });
+                    }}
+                  >
+                    Court {court}
+                  </button>
+                ))}
+              </div>
+              <small>
+                Select exactly {form.courtsUsed}. Conflicts are reassigned
+                automatically when published.
+              </small>
+            </div>
+          </div>
           <h3>Prize amounts</h3>
           <div className="tournament-fields">
             <label>
@@ -391,7 +595,16 @@ export function TournamentManager() {
               />
             </label>
           </div>
-          <Button onClick={save}>Save tournament draft</Button>
+          <Button onClick={editingId ? updatePublished : save}>
+            {editingId
+              ? 'Update published tournament'
+              : 'Save tournament draft'}
+          </Button>
+          {editingId && (
+            <Button variant="outline" onClick={() => setEditingId(null)}>
+              Cancel editing
+            </Button>
+          )}
         </div>
         <aside className="pot-card">
           <p className="eyebrow">Suggested pot money</p>
@@ -427,10 +640,22 @@ export function TournamentManager() {
                       {t.tournament_type.replace('_', ' ')}
                     </p>
                   </div>
-                  {t.status === 'draft' && (
+                  {t.status === 'draft' ? (
                     <Button onClick={() => publish(t.id)}>
                       Save & Publish
                     </Button>
+                  ) : (
+                    <div className="published-tournament-actions">
+                      <Button
+                        variant="outline"
+                        onClick={() => editTournament(t)}
+                      >
+                        Edit
+                      </Button>
+                      <Button variant="outline" onClick={() => remove(t.id)}>
+                        Remove
+                      </Button>
+                    </div>
                   )}
                 </div>
                 <div className="tournament-metrics">
@@ -441,10 +666,41 @@ export function TournamentManager() {
                     {t.start_date} · {t.start_time}
                   </span>
                   <span>{t.duration_hours} hours</span>
+                  <span>
+                    Courts{' '}
+                    {(
+                      JSON.parse(
+                        t.assigned_court_numbers || t.court_numbers || '[]',
+                      ) as number[]
+                    ).join(', ')}
+                  </span>
                 </div>
+                {t.status === 'published' && (
+                  <div className="published-pot-money">
+                    <b>Prize pot</b>
+                    <span>
+                      1st · {money.format(t.first_prize_centavos / 100)}
+                    </span>
+                    <span>
+                      2nd · {money.format(t.second_prize_centavos / 100)}
+                    </span>
+                    <span>
+                      3rd · {money.format(t.third_prize_centavos / 100)}
+                    </span>
+                  </div>
+                )}
                 <div className="bracket">
                   <h4>Match bracket</h4>
-                  <TournamentBracket names={names} />
+                  {t.status === 'published' && t.matches?.length ? (
+                    <ManagedBracket
+                      matches={t.matches}
+                      onResult={(match, participantId, result) =>
+                        setMatchResult(t.id, match, participantId, result)
+                      }
+                    />
+                  ) : (
+                    <TournamentBracket names={names} />
+                  )}
                 </div>
               </article>
             );
